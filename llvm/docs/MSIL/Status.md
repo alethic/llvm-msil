@@ -2793,11 +2793,29 @@ objects and LTO and print native compiler-rt's results:
   and MinGW have neither `daddl` nor its counterpart, so there a call fails to link, naming the
   counterpart, as native code fails naming `daddl`.
   `msil/test/M3/03-helpers/longdouble-archive.test` checks the `errno` cases against E7h.
-  `qecvt` and `qfcvt` return the static buffers of `ecvt` and `fcvt`, which glibc keeps apart
-  from their own, so a `qecvt` call overwrites the string that an earlier `ecvt` call returned
-  (and `qfcvt` that of `fcvt`), where natively both stay; and `qecvt`, `qfcvt`, `qgcvt`,
-  `qecvt_r` and `qfcvt_r` give at most 17 digits, as their `double` counterparts do, where
-  native glibc gives up to 21 digits of the same value.
+  `qecvt` and `qfcvt` return the static buffers of `ecvt` and `fcvt`, which glibc keeps apart from
+  their own, so a `qecvt` call overwrites the string that an earlier `ecvt` call returned (and
+  `qfcvt` that of `fcvt`), where natively both stay (items 8 and 9 of 'Silent states with the user's
+  OK' below). On glibc, `qecvt`, `qfcvt`, `qgcvt`, `qecvt_r` and `qfcvt_r` give at most 17 digits,
+  as their `double` counterparts do (for `qfcvt` and `qfcvt_r`, 17 after the point, so a value below
+  about 1e-17 gets none), where native glibc gives up to 21 digits of the same value on x86_64 and
+  up to 36 on aarch64 (aarch64 by Claude's reading of glibc's code); `qecvt` and `qecvt_r` give the
+  digits of `ecvt` and `ecvt_r`, which scale the value in `double` (Claude's reading of glibc's
+  code), and so differ from native's within those 17 too, from 15 digits on for values like k/7000
+  and at the tie digit for decimals like 0.15 (`qecvt(0.15, 1)` gives 2, native 1); and `qfcvt` and
+  `qfcvt_r` with a negative count round an exact tie to even, where native rounds it up
+  (`qfcvt(25, -1)` gives 20, native 30), and near such a tie can round the wrong way where native
+  rounds right (`qfcvt(4.35 * 100, -1)` gives 440, native 430; Claude's runs). On musl, whose C
+  library has none of the five, `ecvt` gives at most 16 digits, 15 when 17 or more are asked, and
+  `gcvt` has no such limit (Claude's reading of musl's code, not run); on MinGW, the C runtime's
+  `ecvt` and `fcvt` give 17 significant digits, then zeros, with msvcrt.dll, or the exact digits
+  with the UCRT, and each C runtime breaks exact ties its own way: in Claude's runs, msvcrt.dll
+  rounded the exact ties at the 17th digit down and `qecvt(25, 1)` up, to 3, and the UCRT rounded
+  each exact tie up; there `qecvt`, `qfcvt` and `qgcvt` give those digits. These digits are silent
+  with the user's OK (item 10 below), except the exact ties on MinGW, which that OK does not cover;
+  nor does it cover the other faults of musl's and MinGW's own functions that ours pass on, wrong
+  digits and buffer overruns among them (Claude's reading and runs), which come back to the user
+  separately (Claude's procedure).
   Archive members resolve before the native libraries, whatever the order of `-lm` and the
   archive on the command line, so the native function is never bound. A forwarder whose
   counterpart MSIL cannot call yet (`cexpl` and the other complex
@@ -5757,6 +5775,33 @@ GettingStarted.md section 3, ".NET references in C", has a complete program.
      FX-4's warning once FX-4 is in. Each lasts at the latest until 2027-01-16, when the
      orchestrator stops and asks the user about whatever is still open (plan section 12's row
      'Silent states with the user's OK: the end moved to 2027-01-16', 2026-12-14).
+  9. `qfcvt`'s shared buffer, silent with the user's OK (the user's answer "A" to Claude's question
+     on `qfcvt`, 2026-12-22, which Claude reads as option (a); plan section 12's row 'Silent states
+     with the user's OK (`qfcvt`'s buffer)'). Where the helper archive has it (the Linux triples and
+     x86_64 MinGW), `qfcvt` returns `fcvt`'s static buffer, so a `qfcvt` call overwrites the string
+     of an earlier `fcvt` call, and an `fcvt` call that of an earlier `qfcvt` call ("The helper
+     archive (M25)" above), as `qecvt` does with `ecvt` (item 8). With glibc, whose `qfcvt` keeps
+     its own buffer, this differs from native code; musl's and MinGW's C libraries lack `qfcvt`, but
+     ours links there for programs that declare it. This OK does not cover the faults of musl's own
+     `fcvt` that ours passes on, buffer overruns among them (Claude's reading of musl's code), which
+     come back to the user separately (Claude's procedure). FX-6 gives `qfcvt` its own buffer, as it
+     gives `qecvt`; until FX-6 it stays silent, at the latest until 2027-01-16, when the
+     orchestrator stops and asks the user (plan section 12's row 'Silent states with the user's OK:
+     the end moved to 2027-01-16', 2026-12-14).
+  10. The digits of `qecvt`, `qfcvt`, `qgcvt`, `qecvt_r` and `qfcvt_r`, silent with the user's OK
+      (the user's answer "(a) Fix in FX-6" to Claude's question on the `q*cvt` digits, 2026-12-22;
+      plan section 12's row 'Silent states with the user's OK (the `q*cvt` digits)'). On glibc
+      (x86_64 and aarch64 Linux) they give at most 17 digits where native gives up to 21 (36 on
+      aarch64, by Claude's reading of glibc's code), `qecvt` and `qecvt_r` can give other digits
+      than native's within those 17, and `qfcvt` and `qfcvt_r` round an exact tie left of the point
+      to even where native rounds it up and can round a value near such a tie the wrong way; on musl
+      and MinGW, whose C libraries lack them, `qecvt`, `qfcvt` and `qgcvt` give those libraries'
+      `double` digits ("The helper archive (M25)" above, which also names what this OK does not
+      cover). FX-6 gives the five exact digits up to native glibc's limit, with the buffers of items
+      8 and 9; its text, which goes to the user before its plan commit, names each difference that
+      it leaves, from native glibc and on musl and MinGW, for the user's OK. Until FX-6 they stay
+      silent, at the latest until 2027-01-16, when the orchestrator stops and asks the user (plan
+      section 12's row 'Silent states with the user's OK: the end moved to 2027-01-16', 2026-12-14).
 
   MC-1's C-string conversions S1-S3 are silent with the user's OK until R-a2 (the workarounds
   below). A loud rule came with the six: the jumps past a reference's declaration are refused
