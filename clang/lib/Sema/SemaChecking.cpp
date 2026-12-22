@@ -4657,6 +4657,316 @@ void Sema::checkLifetimeCaptureBy(FunctionDecl *FD, bool IsMemberFunction,
   }
 }
 
+/// Returns the size in bytes of the 'long double' that the C library of an
+/// MSIL host triple reads and stores for an 'L' conversion ("%Lf", "%Lg", ...)
+/// when that 'long double' has another format than the compiler's
+/// (TargetInfo::getLongDoubleFormat()), and 0 otherwise: where the two formats
+/// agree, on the portable MSIL triples, whose C library is compiled with the
+/// compiler's own 'long double', and on every other triple. This is the only
+/// place that knows the C library's 'long double'. It compares formats, not
+/// triples, so that it stays right when the compiler's 'long double' changes on
+/// a triple (a native width, or 'double' again with -mlong-double-64); a C
+/// library of the table that changes (an IL-built MinGW runtime, for example)
+/// changes its row.
+static unsigned getMSILLongDoubleMismatchSize(const TargetInfo &TI) {
+  // The 'long double' that the C library of each MSIL host triple reads and
+  // stores for an 'L' conversion, and its size in bytes.
+  static constexpr struct {
+    llvm::Triple::ArchType Arch;
+    llvm::Triple::OSType OS;
+    llvm::APFloatBase::Semantics Format;
+    unsigned Size;
+  } CLibraryLongDouble[] = {
+      // glibc and musl: x87 extended precision in 16 bytes.
+      {llvm::Triple::x86_64, llvm::Triple::Linux,
+       llvm::APFloatBase::S_x87DoubleExtended, 16},
+      // glibc and musl: IEEE binary128.
+      {llvm::Triple::aarch64, llvm::Triple::Linux,
+       llvm::APFloatBase::S_IEEEquad, 16},
+      // msvcrt.dll and the UCRT, of windows-gnu and windows-msvc: IEEE double
+      // (on x86_64 shown by msil/test/M3/05-variadics/msvcrt-ldfmt.test).
+      {llvm::Triple::x86_64, llvm::Triple::Win32,
+       llvm::APFloatBase::S_IEEEdouble, 8},
+      {llvm::Triple::aarch64, llvm::Triple::Win32,
+       llvm::APFloatBase::S_IEEEdouble, 8},
+  };
+  const llvm::Triple &T = TI.getTriple();
+  if (!T.isOSBinFormatMSIL())
+    return 0;
+  llvm::APFloatBase::Semantics CompilerFormat =
+      llvm::APFloatBase::SemanticsToEnum(TI.getLongDoubleFormat());
+  for (const auto &Row : CLibraryLongDouble)
+    if (T.getArch() == Row.Arch && T.getOS() == Row.OS)
+      return CompilerFormat == Row.Format ? 0 : Row.Size;
+  return 0;
+}
+
+/// Returns whether checkMSILLongDoubleArguments reports a data argument of type
+/// T of a call with a format of type Type: a 'long double' for printf, and for
+/// scanf a pointer to 'long double', through arrays to their element type and
+/// then through _Atomic, with typedefs and qualifiers seen through.
+static bool isMSILLongDoubleArgType(const ASTContext &Ctx, QualType T,
+                                    FormatStringType Type) {
+  if (Type == FormatStringType::Printf)
+    return T->isSpecificBuiltinType(BuiltinType::LongDouble);
+  const auto *PT = T->getAs<PointerType>();
+  if (Type != FormatStringType::Scanf || !PT)
+    return false;
+  QualType Pointee = Ctx.getBaseElementType(PT->getPointeeType());
+  if (const auto *AT = Pointee->getAs<AtomicType>())
+    Pointee = AT->getValueType();
+  return Pointee->isSpecificBuiltinType(BuiltinType::LongDouble);
+}
+
+/// Checks the data arguments of a printf-family or scanf-family call whose
+/// format is not a string literal (or is a parameter that a function hands on
+/// under its format attribute, but for the arguments that the function's
+/// callers report: checkMSILHandedOnFormatArguments), on an MSIL triple whose
+/// C library reads and stores another 'long double' than the compiler's
+/// (getMSILLongDoubleMismatchSize). An 'L' conversion in such a format makes
+/// the C library read its own 'long double' where the call passes the
+/// compiler's, or store it into the compiler's, and the format cannot be seen,
+/// so each 'long double' data argument of a printf-family call is reported (a
+/// warning; an _Atomic one has lost _Atomic to lvalue conversion), and each
+/// pointer to 'long double' of a scanf-family call (an error by default), with
+/// typedefs, qualifiers and _Atomic seen through, a pointer to an array of
+/// 'long double' (of any rank) included, which no scanf conversion takes
+/// (isMSILLongDoubleArgType); a correct call whose format has no 'L'
+/// conversion is reported too (passing a 'double' and dropping the 'L' avoids
+/// both). Null entries of Args are skipped. Only the arguments of the call are
+/// seen (FAPK_Variadic and FAPK_Fixed), so the check cannot see a 'long
+/// double' handed on in a va_list, a wide-character format, a call through a
+/// pointer without a format attribute, or a call of a C library function that
+/// clang gives no format attribute (one declared without it under
+/// -fno-builtin). A native-width 'long double' or FX-3's wrappers remove the
+/// reason for the check.
+static void checkMSILLongDoubleArguments(Sema &S, ArrayRef<const Expr *> Args,
+                                         Sema::FormatArgumentPassingKind APK,
+                                         unsigned FirstDataArg,
+                                         FormatStringType Type) {
+  if ((APK != Sema::FAPK_Variadic && APK != Sema::FAPK_Fixed) ||
+      (Type != FormatStringType::Printf && Type != FormatStringType::Scanf))
+    return;
+  unsigned Size = getMSILLongDoubleMismatchSize(S.Context.getTargetInfo());
+  if (!Size)
+    return;
+  for (unsigned I = FirstDataArg, E = Args.size(); I < E; ++I) {
+    const Expr *Arg = Args[I];
+    if (Arg && !Arg->isTypeDependent() &&
+        isMSILLongDoubleArgType(S.Context, Arg->getType(), Type))
+      S.Diag(Arg->getBeginLoc(), Type == FormatStringType::Printf
+                                     ? diag::warn_msil_printf_long_double_arg
+                                     : diag::warn_msil_scanf_long_double_arg)
+          << Size << Arg->getSourceRange();
+  }
+}
+
+/// On an MSIL triple whose C library reads and stores another 'long double'
+/// than the compiler's (getMSILLongDoubleMismatchSize), checks the data
+/// arguments of a call whose format checkFormatStringExpr rates
+/// SLCT_UncheckedLiteral because it is a parameter, at ParamIdx, of a function
+/// F that hands it on under F's format attribute. clang leaves such a format
+/// to F's callers, which check only the arguments that they pass to F, and
+/// checks none of the call's own, so checkMSILLongDoubleArguments checks each
+/// of them but one that F's callers report. When F's first declaration (a
+/// block's or an Objective-C method's own) has a written format attribute of
+/// the call's format type that names the parameter as its format, every
+/// caller that sees a declaration of F sees it. If that attribute is
+/// FAPK_Fixed (F is not variadic), the callers report each parameter of F at
+/// its data positions whose type, without a reference, isMSILLongDoubleArgType
+/// accepts, and a data argument that hands such a parameter on as it is
+/// (through parentheses, casts, std::forward and std::move) is not reported
+/// here; a local 'long double' or its address, a converted parameter or one
+/// before the data positions is. Under an FAPK_Variadic or FAPK_VAList
+/// attribute the call hands on a va_list (FAPK_VAList) and has no data
+/// arguments to check. Every data argument is checked when F's attributes
+/// that name the parameter are only clang's own (the one that
+/// CheckMissingFormatAttribute adds at an earlier call for
+/// -Wmissing-format-attribute, which -Wformat-nonliteral, -Wformat=2 and
+/// -Weverything turn on: a warning switch does not decide whether the check
+/// runs), when the written one is only on a later declaration (such as a
+/// definition after a prototype without it), and when the one that names the
+/// parameter has another format type. The parameters are those at ParamIdx
+/// that Format refers to, also through the initializers of the variables that
+/// it names, as checkFormatStringExpr reaches them, each with its own function
+/// (in a lambda or a block, maybe an enclosing one). One translation unit
+/// cannot see the rest: a caller in another file whose own declaration of F
+/// lacks the attribute makes a call that clang does not check as a format
+/// call.
+static void
+checkMSILHandedOnFormatArguments(Sema &S, const Expr *Format, unsigned ParamIdx,
+                                 ArrayRef<const Expr *> Args,
+                                 Sema::FormatArgumentPassingKind APK,
+                                 unsigned FirstDataArg, FormatStringType Type) {
+  if (!getMSILLongDoubleMismatchSize(S.Context.getTargetInfo()))
+    return;
+  // The functions of the parameters at ParamIdx that Format refers to.
+  llvm::SmallPtrSet<const DeclContext *, 2> Functions;
+  llvm::SmallPtrSet<const VarDecl *, 4> Followed;
+  SmallVector<const Stmt *, 8> Worklist = {Format};
+  while (!Worklist.empty()) {
+    const Stmt *E = Worklist.pop_back_val();
+    if (const auto *DRE = dyn_cast<DeclRefExpr>(E)) {
+      if (const auto *PV = dyn_cast<ParmVarDecl>(DRE->getDecl())) {
+        if (PV->getFunctionScopeIndex() == ParamIdx)
+          Functions.insert(PV->getDeclContext());
+      } else if (const auto *VD = dyn_cast<VarDecl>(DRE->getDecl())) {
+        const Expr *Init = VD->getAnyInitializer();
+        if (Init && Followed.insert(VD).second)
+          Worklist.push_back(Init);
+      }
+    }
+    for (const Stmt *Child : E->children())
+      if (Child)
+        Worklist.push_back(Child);
+  }
+  // Each of those functions with the first data position of each written
+  // FAPK_Fixed format attribute of Type, on its first declaration, that names
+  // the parameter as its format: its callers report its parameters from there.
+  // Another attribute leaves nothing to them: clang's own, or a written
+  // FAPK_Variadic or FAPK_VAList one, under which the call hands on a va_list
+  // that checkMSILLongDoubleArguments does not look into.
+  SmallVector<std::pair<const DeclContext *, unsigned>, 2> CallerReported;
+  for (const DeclContext *DC : Functions) {
+    const auto *D = dyn_cast<Decl>(DC);
+    if (const auto *FD = dyn_cast_or_null<FunctionDecl>(D))
+      D = FD->getFirstDecl();
+    if (!D)
+      continue;
+    for (const auto *FA : D->specific_attrs<FormatAttr>()) {
+      Sema::FormatStringInfo FSI;
+      if (!FA->isImplicit() && S.GetFormatStringType(FA) == Type &&
+          Sema::getFormatStringInfo(D, FA->getFormatIdx(), FA->getFirstArg(),
+                                    &FSI) &&
+          FSI.FormatIdx == ParamIdx && FSI.ArgPassingKind == Sema::FAPK_Fixed)
+        CallerReported.push_back({DC, FSI.FirstDataArg});
+    }
+  }
+  // The data arguments that hand such a parameter on as it is, if
+  // isMSILLongDoubleArgType accepts its type without a reference, are left to
+  // those callers.
+  SmallVector<const Expr *, 8> Checked(Args.begin(), Args.end());
+  for (unsigned I = FirstDataArg, E = Checked.size(); I < E; ++I) {
+    const Expr *Arg = Checked[I];
+    if (!Arg)
+      continue;
+    // Through parentheses, casts, std::forward and std::move.
+    for (;;) {
+      Arg = Arg->IgnoreParenCasts();
+      const auto *CE = dyn_cast<CallExpr>(Arg);
+      unsigned BuiltinID = CE ? CE->getBuiltinCallee() : 0;
+      if ((BuiltinID != Builtin::BIforward && BuiltinID != Builtin::BImove) ||
+          CE->getNumArgs() != 1)
+        break;
+      Arg = CE->getArg(0);
+    }
+    const auto *DRE = dyn_cast<DeclRefExpr>(Arg);
+    const auto *PV = DRE ? dyn_cast<ParmVarDecl>(DRE->getDecl()) : nullptr;
+    if (PV &&
+        isMSILLongDoubleArgType(S.Context, PV->getType().getNonReferenceType(),
+                                Type) &&
+        llvm::any_of(CallerReported, [PV](const auto &R) {
+          return R.first == PV->getDeclContext() &&
+                 PV->getFunctionScopeIndex() >= R.second;
+        }))
+      Checked[I] = nullptr;
+  }
+  checkMSILLongDoubleArguments(S, Checked, APK, FirstDataArg, Type);
+}
+
+/// With _FORTIFY_SOURCE, glibc's <bits/stdio2.h> and <bits/syslog.h> declare
+/// for clang, beside the C library's own declarations, functions of the same
+/// names that are 'overloadable', take a pass_object_size (or
+/// pass_dynamic_object_size) parameter and have no format attribute; overload
+/// resolution picks them, and clang gives an 'overloadable' or 'static'
+/// function no built-in format attribute, so it checks no format of their
+/// calls. On an MSIL triple whose C library reads and stores another
+/// 'long double' than the compiler's (getMSILLongDoubleMismatchSize), returns,
+/// for such a Callee at file scope, the file-scope declaration of its name that
+/// is not 'overloadable', has format attributes (written or clang's built-in
+/// one) and has Callee's type apart from the marks on its parameters
+/// (pass_object_size is part of a function's type), and null otherwise.
+/// Sema::checkCall checks the call with that declaration's format attributes:
+/// the 'long double' checks, and clang's other checks of a format attribute,
+/// which come back for such calls while the triple has the mismatch (unlike
+/// native clang with the same headers). Only the call is checked, not the
+/// overload's body, which the rule cannot see: it takes any overload of that
+/// type, a program's own included, for a variant of the declaration's
+/// function, as glibc's are.
+static const FunctionDecl *
+getMSILFortifyLibraryDecl(Sema &S, const FunctionDecl *Callee) {
+  if (!getMSILLongDoubleMismatchSize(S.Context.getTargetInfo()) ||
+      !Callee->hasAttr<OverloadableAttr>() || Callee->hasAttr<FormatAttr>() ||
+      !Callee->getDeclContext()->getRedeclContext()->isTranslationUnit())
+    return nullptr;
+  for (const NamedDecl *ND :
+       S.Context.getTranslationUnitDecl()->lookup(Callee->getDeclName())) {
+    const auto *FD = dyn_cast<FunctionDecl>(ND);
+    if (FD && !FD->hasAttr<OverloadableAttr>() && FD->hasAttr<FormatAttr>() &&
+        S.Context.hasSameFunctionTypeIgnoringParamABI(FD->getType(),
+                                                      Callee->getType()))
+      return FD;
+  }
+  return nullptr;
+}
+
+/// With _FORTIFY_SOURCE at levels 2 and 3, glibc before 2.40, which has no
+/// overloads for clang, makes C's printf and fprintf macros that call
+/// __printf_chk and __fprintf_chk (<bits/stdio2.h>), which take an integer
+/// flag right before the format and have no format attribute, so clang checks
+/// no format of those calls. On an MSIL triple whose C library reads and
+/// stores another 'long double' than the compiler's
+/// (getMSILLongDoubleMismatchSize), returns, for a Callee at file scope named
+/// __printf_chk or __fprintf_chk that is not 'overloadable', has no format
+/// attribute and is variadic, the file-scope declaration of printf or fprintf
+/// that is not 'overloadable', has format attributes (written or clang's
+/// built-in one) and has Callee's parameters without that flag (the types
+/// compared without their top-level qualifiers), and null otherwise.
+/// Sema::checkCall checks the call with that declaration's format attributes,
+/// their indices moved one place right, past the flag, as clang's
+/// __builtin___printf_chk and __builtin___fprintf_chk have them.
+static const FunctionDecl *
+getMSILFortifyChkLibraryDecl(Sema &S, const FunctionDecl *Callee) {
+  const IdentifierInfo *II = Callee->getIdentifier();
+  if (!II || !getMSILLongDoubleMismatchSize(S.Context.getTargetInfo()) ||
+      Callee->hasAttr<OverloadableAttr>() || Callee->hasAttr<FormatAttr>() ||
+      !Callee->isVariadic() ||
+      !Callee->getDeclContext()->getRedeclContext()->isTranslationUnit())
+    return nullptr;
+  // The flag comes right before the format: printf's first parameter and
+  // fprintf's second.
+  StringRef LibraryName;
+  unsigned FlagIdx;
+  if (II->isStr("__printf_chk")) {
+    LibraryName = "printf";
+    FlagIdx = 0;
+  } else if (II->isStr("__fprintf_chk")) {
+    LibraryName = "fprintf";
+    FlagIdx = 1;
+  } else {
+    return nullptr;
+  }
+  unsigned NumParams = Callee->getNumParams();
+  if (NumParams <= FlagIdx ||
+      !Callee->getParamDecl(FlagIdx)->getType()->isIntegerType())
+    return nullptr;
+  for (const NamedDecl *ND : S.Context.getTranslationUnitDecl()->lookup(
+           &S.Context.Idents.get(LibraryName))) {
+    const auto *FD = dyn_cast<FunctionDecl>(ND);
+    if (!FD || FD->hasAttr<OverloadableAttr>() || !FD->hasAttr<FormatAttr>() ||
+        FD->getNumParams() + 1 != NumParams)
+      continue;
+    bool SameParams = true;
+    for (unsigned I = 0, E = FD->getNumParams(); SameParams && I != E; ++I)
+      SameParams = S.Context.hasSameUnqualifiedType(
+          FD->getParamDecl(I)->getType(),
+          Callee->getParamDecl(I < FlagIdx ? I : I + 1)->getType());
+    if (SameParams)
+      return FD;
+  }
+  return nullptr;
+}
+
 void Sema::checkCall(NamedDecl *FDecl, const FunctionProtoType *Proto,
                      const Expr *ThisArg, ArrayRef<const Expr *> Args,
                      bool IsMemberFunction, SourceLocation Loc,
@@ -4682,6 +4992,39 @@ void Sema::checkCall(NamedDecl *FDecl, const FunctionProtoType *Proto,
       CheckedVarArgs.resize(Args.size());
       CheckFormatArguments(I, Args, IsMemberFunction, CallType, Loc, Range,
                            CheckedVarArgs);
+    }
+
+    // On MSIL triples whose C library reads another 'long double', a call of
+    // one of glibc's _FORTIFY_SOURCE overloads is checked with the format
+    // attributes of the C library's declaration, and a call of __printf_chk or
+    // __fprintf_chk, which glibc before 2.40 makes of printf and fprintf, with
+    // those of printf or fprintf, moved past the flag.
+    if (const auto *Callee = dyn_cast<FunctionDecl>(FDecl)) {
+      if (const FunctionDecl *LibraryFD =
+              getMSILFortifyLibraryDecl(*this, Callee)) {
+        for (const auto *I : LibraryFD->specific_attrs<FormatAttr>()) {
+          CheckedVarArgs.resize(Args.size());
+          CheckFormatArguments(I, Args, IsMemberFunction, CallType, Loc, Range,
+                               CheckedVarArgs);
+        }
+      }
+      if (const FunctionDecl *LibraryFD =
+              getMSILFortifyChkLibraryDecl(*this, Callee)) {
+        for (const auto *I : LibraryFD->specific_attrs<FormatAttr>()) {
+          unsigned FormatIdx = I->getFormatIdx() + 1;
+          unsigned FirstArg = I->getFirstArg() ? I->getFirstArg() + 1 : 0;
+          FormatStringInfo FSI;
+          if (getFormatStringInfo(FormatIdx, FirstArg, IsMemberFunction,
+                                  CallType != VariadicCallType::DoesNotApply,
+                                  &FSI)) {
+            CheckedVarArgs.resize(Args.size());
+            CheckFormatArguments(Args, FSI.ArgPassingKind, nullptr,
+                                 FSI.FormatIdx, FSI.FirstDataArg,
+                                 GetFormatStringType(I), CallType, Loc, Range,
+                                 CheckedVarArgs);
+          }
+        }
+      }
     }
   }
 
@@ -8183,9 +8526,27 @@ bool Sema::CheckFormatArguments(ArrayRef<const Expr *> Args,
     UncoveredArg.Diagnose(*this, /*IsFunctionCall*/true, Args[ArgIdx]);
   }
 
+  // On MSIL triples whose C library reads another 'long double', the data
+  // arguments of a call whose format is a parameter that a function hands on
+  // under its format attribute are checked as for a format that is not a
+  // literal, but for those that the function's callers report: under a
+  // written attribute that every caller sees, the function's own parameters
+  // handed on as they are (the attribute that CheckMissingFormatAttribute adds
+  // below at an earlier call is clang's own and leaves none to them).
+  if (CT == SLCT_UncheckedLiteral && CallerParamIdx)
+    checkMSILHandedOnFormatArguments(*this, OrigFormatExpr, *CallerParamIdx,
+                                     Args, APK, firstDataArg, Type);
+
   if (CT != SLCT_NotALiteral)
     // Literal format string found, check done!
     return CT == SLCT_CheckedLiteral;
+
+  // On MSIL triples whose C library reads another 'long double', check the
+  // data arguments, before any other diagnostic of a format that is not a
+  // literal, so that those do not decide whether this check runs (nor does the
+  // attribute that CheckMissingFormatAttribute adds, under which a later call
+  // is checked above).
+  checkMSILLongDoubleArguments(*this, Args, APK, firstDataArg, Type);
 
   // Do not emit diag when the string param is a macro expansion and the
   // format is either NSString or CFString. This is a hack to prevent
@@ -8230,21 +8591,6 @@ bool Sema::CheckFormatArguments(ArrayRef<const Expr *> Args,
       << OrigFormatExpr->getSourceRange();
   }
   return false;
-}
-
-/// Returns the size in bytes of the host C library's 'long double' on MSIL
-/// triples whose native 'long double' is wider than 'double', and 0 on every
-/// other triple. 'long double' is 'double' on every MSIL triple, so the C
-/// library's %L conversions read or store the wrong number of bytes there.
-static unsigned getMSILNativeLongDoubleSize(const llvm::Triple &T) {
-  if (!T.isOSBinFormatMSIL())
-    return 0;
-  // x86_64: x87 extended precision in a 16-byte slot; AArch64 Linux: IEEE quad.
-  if (T.isOSLinux() && (T.getArch() == llvm::Triple::x86_64 || T.isAArch64()))
-    return 16;
-  if (T.getArch() == llvm::Triple::x86_64 && T.isWindowsGNUEnvironment())
-    return 16;
-  return 0;
 }
 
 namespace {
@@ -9515,11 +9861,11 @@ bool CheckPrintfHandler::HandlePrintfSpecifier(
   if (!FS.hasStandardConversionSpecifier(S.getLangOpts()))
     HandleNonStandardConversionSpecifier(CS, startSpecifier, specifierLen);
 
-  // %L before a floating conversion makes the C library read a native
-  // 'long double', which is wider than this MSIL target's.
+  // %L before a floating conversion makes the C library read its own
+  // 'long double', whose format may differ from this MSIL target's.
   if (FSType == FormatStringType::Printf && CS.isDoubleArg() &&
       FS.getLengthModifier().getKind() == LengthModifier::AsLongDouble) {
-    if (unsigned Size = getMSILNativeLongDoubleSize(Triple))
+    if (unsigned Size = getMSILLongDoubleMismatchSize(Target))
       EmitFormatDiagnostic(S.PDiag(diag::warn_msil_printf_long_double) << Size,
                            getLocationOfByte(FS.getLengthModifier().getStart()),
                            /*IsStringLocation*/ true,
@@ -10206,12 +10552,12 @@ bool CheckScanfHandler::HandleScanfSpecifier(
   if (!FS.hasStandardConversionSpecifier(S.getLangOpts()))
     HandleNonStandardConversionSpecifier(CS, startSpecifier, specifierLen);
 
-  // %L before a floating conversion makes the C library store a native
-  // 'long double', which is wider than this MSIL target's.
+  // %L before a floating conversion makes the C library store its own
+  // 'long double', whose format may differ from this MSIL target's.
   if (CS.isDoubleArg() &&
       FS.getLengthModifier().getKind() == LengthModifier::AsLongDouble) {
     if (unsigned Size =
-            getMSILNativeLongDoubleSize(S.Context.getTargetInfo().getTriple()))
+            getMSILLongDoubleMismatchSize(S.Context.getTargetInfo()))
       EmitFormatDiagnostic(S.PDiag(diag::warn_msil_scanf_long_double) << Size,
                            getLocationOfByte(FS.getLengthModifier().getStart()),
                            /*IsStringLocation*/ true,

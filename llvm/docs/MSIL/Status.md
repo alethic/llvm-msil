@@ -1,6 +1,6 @@
 # MSIL backend: status of Phase 2
 
-State after the fix step FX-1 (2026-11-24, branch `msil`, with upstream llvm-project main at
+State after the step FX-5 (2026-12-21, branch `msil`, with upstream llvm-project main at
 `1838cefa99c0` merged): Phase 2 (milestones M12-M23) is complete, and of Phase 3's milestones
 M24-M35, M24 laid the foundations of Phase 3, M25 built the helper archive
 `clang_rt.builtins`, compiler-rt's builtins as CIL objects for each MSIL triple, and M26 made
@@ -114,7 +114,7 @@ the caller's frame, `msil-ld` binds a call of a native variadic function such as
 `va_list` variant (`vprintf`), the few native functions without one are called with fixed
 arity per call site (link-info record v1.1), and on windows-msvc the UCRT's `printf` family
 comes from the helper archive or the UCRT's inline functions, with the C runtime's stdio option
-bits set at start-up; clang warns about `%L` where the native `long double` is wider, and a VLA
+bits set at start-up; clang warns about `%L` where the native `long double` is wider (from FX-5 on, where the C library's is), and a VLA
 or `alloca` outside loops is a `localloc` in the middle of its function (section 2, "Variadic
 functions and acyclic dynamic allocas (M26)"). P-1a added the portable triple
 `msil64-unknown-dotnet` (`msil32-unknown-dotnet` is refused until P-4): its own clang target
@@ -163,7 +163,15 @@ further classes, and which has a first phase, start its module initializer with 
 `'<msil>Data'` field (after the guard on `msil64-unknown-dotnet`), so its first phase runs
 inside the module initializer and a second thread that first uses the library waits for it,
 where one of two such threads could read a spilled field before the first phase had stored it
-(section 2, "The fix steps and the temporary warning after R-a (FX-1 to FX-4)").
+(section 2, "The fix steps and the temporary warning after R-a (FX-1 to FX-4)"). FX-5 made
+clang check, on the Linux triples, whose C libraries read an `L` conversion as a 16-byte
+`long double` where MSIL's is the 8-byte `double`, the `long double` arguments of a
+`printf`-family call whose format is not a string literal (a warning) and the `long double *`
+arguments of such a `scanf`-family call (an error), report its `L` checks in system headers
+too and check the calls of glibc's `_FORTIFY_SOURCE` wrappers without a format attribute (its
+overloads for clang from glibc 2.40, its `__printf_chk` and `__fprintf_chk` before) as the C
+library's own; it also ended the false `%L` reports on x86_64 MinGW, whose C runtimes read
+`%L` as an 8-byte `double` (the same section).
 How to build and use it is in [GettingStarted.md](GettingStarted.md); the decisions
 referred to as D1-D38 are in section 3 of [ImplementationPlan.md](ImplementationPlan.md), and
 its section 12 records every later amendment.
@@ -3095,16 +3103,41 @@ UnreachableBlockElim up to P3-P4, without changing the IL of a program that uses
   visible to regular objects, so LTO neither internalizes them nor folds reads of the words to
   constants (plan 5.9.13 as amended; `05-variadics/ucrt-rounding.test`,
   `lld/test/MSIL/ucrt-stdio-options.test`).
-- **`%L` formats** (R15). On the MSIL triples whose native `long double` is wider than MSIL's
-  8-byte `double` (x86_64 linux-gnu and linux-musl, x86_64 windows-gnu, aarch64 linux), clang's
-  format checker reports an `L` length modifier before a floating conversion, in group `Format`
-  (`-Wformat`): for the `printf` family the warning `the 'L' length modifier makes the C library
-  read a 16-byte native 'long double', but 'long double' is an 8-byte 'double' on this MSIL
-  target`, and for the `scanf` family `the 'L' length modifier makes the C library store a
-  16-byte native 'long double' into an 8-byte 'double' on this MSIL target`, an error by default
-  (`-Wno-error=format` makes it a warning). Both fire for `va_list` formats too; windows-msvc and
-  `aarch64-w64-windows-gnu`, whose native `long double` is `double`, get neither
-  (`clang/test/Sema/msil-long-double-format.c`).
+- **`%L` formats** (R15; keyed by FX-5 to the C library's `long double`). `long double` is the
+  8-byte `double` on every MSIL triple, but the C library reads and stores its own `long
+  double` for an `L` conversion. Since FX-5 clang's checks fire on the MSIL triples whose C
+  library reads another format than the compiler's `long double`, and on no other: the four
+  Linux triples, x86_64 and aarch64 with glibc or musl, whose C libraries read 16 bytes (the
+  x87 format on x86_64, IEEE binary128 on aarch64); `getMSILLongDoubleMismatchSize` in
+  `SemaChecking.cpp` holds the table of the C libraries' formats and compares it with the
+  compiler's. There clang's format checker reports, in group `Format` (`-Wformat`), an `L`
+  length modifier before a floating conversion in a format that is a string literal, the
+  `va_list` forms included: for the `printf` family the warning `the 'L' length modifier makes
+  the C library read a 16-byte native 'long double', but 'long double' is an 8-byte 'double' on
+  this MSIL target`, and for the `scanf` family `the 'L' length modifier makes the C library
+  store a 16-byte native 'long double' into an 8-byte 'double' on this MSIL target`, an error by
+  default (`-Wno-error=format` makes it a warning). For a format that is not a string literal
+  FX-5 added two more in the same group: at each `long double` argument of a `printf`-family
+  call the warning `'long double' argument with a format that is not a string literal; an 'L'
+  conversion makes the C library read a 16-byte native 'long double', but 'long double' is an
+  8-byte 'double' on this MSIL target` (T-FX5-1), and at each `long double *` argument of a
+  `scanf`-family call `'long double *' argument with a format that is not a string literal; an
+  'L' conversion makes the C library store a 16-byte native 'long double' into an 8-byte
+  'double' on this MSIL target` (T-FX5-2), an error by default. All four are reported in system
+  headers too, where clang hid M26's two before FX-5. And the calls of glibc's
+  `_FORTIFY_SOURCE` wrappers without a format attribute, which escaped every format check
+  before FX-5, are checked with the format attributes of the C library's own declaration of the
+  function that they stand in for: from glibc 2.40 its overloads for clang (all of them but
+  `asprintf`'s, to which clang gives a format attribute by its name, so that its calls were
+  checked before FX-5 too), and before glibc 2.40 `__printf_chk` and `__fprintf_chk`, which its
+  macros call in place of `printf` and `fprintf` at `_FORTIFY_SOURCE` levels 2 and 3. x86_64
+  windows-gnu, whose native `long double` is the 16-byte x87 type, got M26's two reports until
+  FX-5, but its C runtimes `msvcrt.dll` and the UCRT read and store `%L` as an 8-byte `double`
+  (`05-variadics/msvcrt-ldfmt.test`: through both, `%.3Lf|%d` of 2.5 and 7 prints `2.500|7` and
+  `%Lf %d` stores 2.5 and 7, with the guards around the `long double` intact), so those reports
+  were false and they ended; windows-msvc, `aarch64-w64-windows-gnu` and the portable triples get
+  none, as before (`clang/test/Sema/msil-long-double-format.c`; "`%L` in formats built at run
+  time: clang's check of `long double` arguments (FX-5)" below).
 - **Dynamic allocas outside loops** (H0). A dynamic alloca (a VLA, or `alloca` with a run-time
   size) whose block lies on no cycle of its function's CFG stays an alloca, and instruction
   selection makes it a `localloc` in the middle of the method, after the static frame's
@@ -4270,7 +4303,8 @@ handles (Q25 (a)), throwing UTF-8 and UTF-32 decoders (Q26 (a)) and no delegates
   | T-M25 | clang (CodeGen) | `'<dllexport\|constructor\|destructor>' on managed call '<f>' needs the forwarder symbol '<n>', which another declaration in this translation unit already uses`, with the note `'<x>' declared here`, when a variable or a function definition of the unit has the forwarder's name; only the `dllexport` form is reachable from source, since T-M22 refuses the names of the other forwarders |
 
   The clang errors are in the "Semantic Issue" category with no diagnostic group, after M26's
-  `%L` format diagnostics in `DiagnosticSemaKinds.td`.
+  `%L` format diagnostics in `DiagnosticSemaKinds.td` (since FX-5 after FX-5's two, which
+  follow M26's).
 - **Conversions (plan 5.20.3 MS5).** Each pair of a C type and its CIL type must match exactly
   one row, else T-M3. The rows compare canonical C types: in C, where `char16_t`, `char32_t` and
   `wchar_t` are typedefs of integer types, `unsigned short` takes CIL `char` and, as a pointer,
@@ -5622,18 +5656,76 @@ GettingStarted.md section 3, ".NET references in C", has a complete program.
      fields of a library: FX-1 runs second among the fix steps (Claude's scheduling), and a
      library whose `'<msil>Data'` fields spill now runs its first phase inside its module
      initializer, so a second thread that first uses it waits instead of reading a spilled field
-     too early (the same section below); the other two stay silent: EH-0's until EH-0, and `%L` in
-     formats built at run time until a native-width `long double` or FX-3 is in. FX-3 is parked
-     while a native-width `long double` is tried (the user's answer "(a) Park FX-3, go on" to
-     Claude's question on FX-3, 2026-11-25), and with that answer the user OK'd that both stay as
-     they are until FX-5, a check in clang that comes first, is in, and that what the check cannot
-     see stays silent after it, until a native-width `long double` or FX-3 is in; on 2026-12-19, for
-     each Linux triple where neither is in, the orchestrator stops and asks the user (plan section
-     12's row 'Silent states with the user's OK (FX-3 parked)'). The further cases that FX-5's text
-     named, among them, until FX-5, the calls that glibc's `_FORTIFY_SOURCE` wrappers hide from
-     clang's format checks, a literal `%L` included, and a literal `%L` in a system header, where
-     clang hides M26's reports, are silent with the approval of that text (2026-11-26; plan section 12's
-     row 'Silent states with the user's OK (FX-5)').
+     too early (the same section below); the other two stayed silent: EH-0's until EH-0, and
+     `%L` in formats built at run time on the Linux triples. FX-3 is parked while a native-width
+     `long double` is tried (the user's answer "(a) Park FX-3, go on" to Claude's question on
+     FX-3, 2026-11-25), and with that answer the user OK'd that both stay as they are until
+     FX-5, a check in clang that comes first, is in, and that what the check cannot see stays
+     silent after it, until a native-width `long double` or FX-3 is in; on 2026-12-19, for each
+     Linux triple where neither is in, the orchestrator stops and asks the user (plan section
+     12's row 'Silent states with the user's OK (FX-3 parked)'). FX-5's commit made `%L` in
+     formats built at run time loud where clang checks the call: on the Linux triples clang
+     warns at each `long double` argument of a `printf`-family call whose format is not a
+     string literal and rejects each `long double *` argument of such a `scanf`-family call
+     ("The fix steps and the temporary warning after R-a (FX-1 to FX-4)" below); what the
+     check cannot see is item 7. FX-5's commit also ended two further cases that FX-5's text
+     named, silent until then with the approval of that text (2026-11-26; plan section 12's row
+     'Silent states with the user's OK (FX-5)', items (8) and (9)): the calls that glibc's
+     `_FORTIFY_SOURCE` overloads for clang (glibc 2.40 and later) hid from clang's format
+     checks, a literal `%L` included, which clang now checks with the C library's own
+     declarations (the overload of `asprintf`, which item (8) names too, hid none: clang gives it
+     a format attribute by its name), and a literal `%L` in a system header, where clang hid
+     M26's reports and now shows them. It also ended a third case, which FX-5's review (round 1)
+     found and no text had named (the words of item (4) of that row, a function with neither a
+     format attribute nor clang's built-in one, took it in): with glibc before 2.40 at
+     `_FORTIFY_SOURCE` levels 2 and 3, the calls of `printf` and `fprintf` in C, which glibc's
+     macros turn into calls of `__printf_chk` and `__fprintf_chk`, declared without a format
+     attribute; clang now checks them with the format attributes of the C library's `printf` and
+     `fprintf`, by a rule that is Claude's choice from that round, not shown to the user with
+     FX-5's text.
+  7. What FX-5's check cannot see, on each Linux triple, where a `%L` reads or stores a 16-byte
+     native `long double`, from FX-5's commit until a native-width `long double` or FX-3 is in
+     on that triple, at the latest until 2026-12-19, when the orchestrator stops and asks the
+     user for each triple where neither is in (plan section 12's rows 'Silent states with the
+     user's OK (FX-5)' and 'Silent states with the user's OK (FX-3 parked)'): (1) a `long
+     double` handed on in a `va_list` (the call that has the argument, such as a logging
+     function that calls `vfprintf`, is not one that clang checks as a format call, and the `v`
+     function's call has no argument to see); (2) wide-character formats (`wprintf`,
+     `fwprintf`, `swprintf`, `wscanf` and their kin), literal or not, which clang's format
+     checker does not read; (3) a call through a function pointer or another expression whose
+     declaration has no format attribute (a pointer from `dlsym`, a table of functions, a
+     cast); (4) any other call that clang does not check as a format call, literal or not: a
+     function with neither a format attribute nor clang's built-in one, among them, under
+     `-fno-builtin` or `-ffreestanding` with glibc's headers, the C library's `printf`,
+     `fprintf`, `sprintf`, `vprintf`, `vfprintf`, `vsprintf`, `scanf`, `fscanf` and `sscanf`,
+     which glibc declares without a format attribute, and a declaration without a prototype or
+     with another type than the C library's (`int printf();`); (5) a `long double *` converted
+     to another pointer type before a `scanf`-family call whose format is not a literal
+     (`(void *)&x`), and in such a call, or in a `printf`-family call whose format is not a
+     literal, another argument that holds a `long double` or points to memory meant for one,
+     which an `L` conversion makes the C library read or store as its 16-byte `long double`: a
+     structure or union with a `long double` at its start, by pointer or, in a `printf`-family
+     call, by value (`struct S { long double v; int k; }` read through `&st` corrupts `st.k`),
+     a `_Complex long double` or a pointer to one, a `char` buffer or a block of
+     `sizeof(long double)` bytes; FX-5's text missed them; the user OK'd them with the answer
+     "(a) OK until real fix" (2026-12-21; plan section 12's row 'Silent states with the user's
+     OK (FX-5 leftover: a `long double` in an argument of another type)'); (6) on aarch64
+     Linux, `strfmon` and `strfmon_l` with `%Ln` or `%Li`, whose formats clang does not check
+     (on x86_64 Linux their floating-point arguments are
+     compile errors already). And on x86_64 windows-gnu, from FX-5's commit to 2026-12-19,
+     when the orchestrator stops and asks the user: (7) the format function of a native
+     library that reads `%L` as a 16-byte `long double` (one built by MinGW's own compilers,
+     whose `long double` is the x87 type), whose literal `%L` clang reported before FX-5, as it
+     reported every format-checked call there, and no longer reports; neither a native-width
+     `long double` (which keeps 8 bytes on x86_64 windows-gnu in Claude's design) nor FX-3
+     ends it. Items (1)-(3) are the user's OK in the answer "(a) Park FX-3, go on"
+     (2026-11-25), whose text OK'd 'what the check can't see (arguments passed on as a
+     `va_list`, wide formats, calls through pointers) until the real size or FX-3 is in'; the
+     scope listed here, its examples, items (4)-(7), which FX-5's text named first, and the
+     end per triple are Claude's, shown to the user with FX-5's text and OK'd by the user's
+     approval of it ("(a) Apply as shown", 2026-11-26). With the same answer the user
+     accepted that the check may report a few correct calls (its false positives, in "The fix
+     steps and the temporary warning after R-a (FX-1 to FX-4)" below).
 
   MC-1's C-string conversions S1-S3 are silent with the user's OK until R-a2 (the workarounds
   below). A loud rule came with the six: the jumps past a reference's declaration are refused
@@ -5752,11 +5844,11 @@ and before the cleanup round's milestones (the user's answer "B" to Claude's que
 12's placement rows for FX-2 and FX-1). FX-5 runs next, while FX-3 is parked and a native-width
 `long double` is tried, and then come the exception-model plan, FX-4 and EH-0, one at a time
 (the user's answer "(a) Park FX-3, go on" to Claude's question on FX-3, 2026-11-25; plan section
-12's row 'Run order after FX-1, and FX-3 parked'; FX-4 before FX-3 is Claude's run order). FX-2
-and FX-1 follow the Phase 3 protocol outside Phase 3's numbering and
-exit gate, as MC-1 and R-a do: their tests run in every post-commit run and in M35's gate legs,
-and add no exit criterion, matrix row or exit-corpus program. Each step adds its subsection here
-when it commits, in the order of the commits.
+12's row 'Run order after FX-1, and FX-3 parked'; FX-4 before FX-3 is Claude's run order). FX-2,
+FX-1 and FX-5 follow the Phase 3 protocol outside Phase 3's numbering and exit gate, as MC-1
+and R-a do: their tests run in every post-commit run and in M35's gate legs, and add no exit
+criterion, matrix row or exit-corpus program. Each step adds its subsection here when it
+commits, in the order of the commits.
 
 #### FX-2: `memset` with a run-time length, a guarded loop in 2 GiB blocks
 
@@ -6102,15 +6194,341 @@ suites (new: five of `CLITrailerTest`, which has 34), and, unchanged, `llvm/test
 186, `clang/test/CodeGen/MSIL` 48, `msil/test/Portable` 48, `msil/test/Programs` 248,
 `msil/test/harness` 160 and `MSILTests` with 136 tests in 12 suites.
 
+#### `%L` in formats built at run time: clang's check of `long double` arguments (FX-5)
+
+FX-5 (plan section 6, FX-5) makes the usual case of `%L` in a format built at run time loud on the
+Linux triples. Their C libraries, glibc and musl, read an `L` conversion (`%Lf`, `%Lg`, ...) as
+their own 16-byte `long double` (the x87 format on x86_64, IEEE binary128 on aarch64), while
+MSIL's `long double` is the 8-byte `double` (section 3), so `printf` reads, and `scanf` stores, 16
+bytes where MSIL passed or owns 8. M26's checks see an `L` only in a format that is a string
+literal; at a call whose format is not one, the format cannot be seen, but the arguments' types
+can. FX-5 also corrects M26's checks on x86_64 windows-gnu, where they reported correct programs.
+It applies the user's answer "(a) Park FX-3, go on" to Claude's question on FX-3 (2026-11-25),
+whose option (a) said 'A small compiler step comes first: a `long double` passed straight to
+`printf` warns, and to `scanf` fails (and the false error on MinGW goes).' The design is Claude's
+(plan section 12's row 'FX-5's design'), shown to the user with FX-5's text, which the user
+approved as shown ("(a) Apply as shown", 2026-11-26). FX-5's review rounds 1 and 2 added four
+rules, Claude's choices, not shown to the user with that text (each is marked below where it is
+described): round 1's check of `__printf_chk` and `__fprintf_chk`, which glibc before 2.40 calls
+in place of `printf` and `fprintf`; round 1's check, where it is, of a format that a function
+hands on under a format attribute of clang's own; round 2's rule for every format that a
+function hands on, which replaced round 1's second rule and covers its case; and round 1's
+report of a pointer to an array of `long double` in a `scanf`-family call. Nothing changes in
+compiled code, in `msil-ld` or in any output file; a program without the calls below compiles as
+before.
+
+FX-5.0's probe, compiled with `clang -fsyntax-only --target=x86_64-unknown-linux-gnu-msil` and
+glibc 2.43's headers (the glibc sysroot of FX-5's gate):
+
+```c
+#include <stdio.h>
+#include <syslog.h>
+
+int probe(long double x, double y, char *b, const char *s, const char *fmt) {
+  printf(fmt, x);
+  fprintf(stderr, fmt, 1, x);
+  snprintf(b, 16, fmt, x);
+  syslog(LOG_INFO, fmt, x);
+  printf("%Lf\n", x);
+  snprintf(b, 16, "%Lf", x);
+  return sscanf(s, fmt, &x) + fscanf(stdin, fmt, &y, &x);
+}
+```
+
+With those headers, before FX-5 clang reported M26's warning at the two literal `%Lf` (lines 9
+and 10) and nothing else, and exited 0; with `-O2 -D_FORTIFY_SOURCE=1` only at line 9 (glibc's
+overload of `snprintf` hid line 10), and at levels 2 and 3 nothing (the overload of `printf` hid
+line 9 too). Since FX-5 it gives with them, in all four forms (plain, and `-O2` with
+`-D_FORTIFY_SOURCE=1`, `=2` and `=3`), T-FX5-1 at the `x` of the four calls with `fmt` (lines 5
+to 8), M26's warning at both literal `%Lf` and T-FX5-2 at the `&x` of `sscanf` and `fscanf`, and
+exits 1 (here the first warning, one of M26's and the first error):
+
+```text
+probe.c:5:15: warning: 'long double' argument with a format that is not a string literal; an 'L' conversion makes the C library read a 16-byte native 'long double', but 'long double' is an 8-byte 'double' on this MSIL target [-Wformat]
+probe.c:9:12: warning: the 'L' length modifier makes the C library read a 16-byte native 'long double', but 'long double' is an 8-byte 'double' on this MSIL target [-Wformat]
+probe.c:11:25: error: 'long double *' argument with a format that is not a string literal; an 'L' conversion makes the C library store a 16-byte native 'long double' into an 8-byte 'double' on this MSIL target [-Wformat]
+```
+
+With `-fno-builtin` it gives T-FX5-1 at the `x` of `snprintf` and `syslog` and M26's warning at
+the literal `snprintf` only, and exits 0: glibc's `<stdio.h>` declares `snprintf` and its
+`<sys/syslog.h>` declares `syslog` with a format attribute, but `printf`, `fprintf`, `sscanf` and
+`fscanf` without one, and `-fno-builtin` drops clang's built-in one, so clang checks no format of
+those four calls (case (4) of item 7 of 'Silent states with the user's OK' above).
+
+glibc before 2.40 has no overloads for clang: at `_FORTIFY_SOURCE` levels 2 and 3 its macros turn
+the calls of `printf` and `fprintf` (lines 5, 6 and 9) into calls of `__printf_chk` and
+`__fprintf_chk`, which FX-5 checks with the format attributes of the C library's `printf` and
+`fprintf` ("glibc's `_FORTIFY_SOURCE` wrappers" below), and the probe's other wrapped calls go
+to `__builtin___snprintf_chk` and `__syslog_chk`, which have format attributes of their own.
+glibc 2.39, Ubuntu 24.04's, whose headers the CI's Linux job compiles its hosted tests against,
+is such a glibc; FX-5's gate compiles the probe with glibc 2.43's headers only.
+
+- **What is checked, and where (plan 5.15.2's '`long double` formats (R15)' as section 12's row
+  'FX-5's design' amends it).** `getMSILLongDoubleMismatchSize` in `SemaChecking.cpp` holds the
+  one table of the C library's `long double` per MSIL host triple (x86_64 Linux: x87 extended
+  precision in 16 bytes; aarch64 Linux: IEEE binary128 in 16 bytes; the Windows triples,
+  windows-msvc and windows-gnu on x86_64 and aarch64, whose C runtimes are `msvcrt.dll` and the
+  UCRT: IEEE double in 8 bytes). It returns the C library's size when that format differs from the
+  compiler's `long double` (`TargetInfo::getLongDoubleFormat`), and 0 otherwise, also on the
+  portable triples, whose C library is compiled with the compiler's own `long double`: today 16 on
+  the four Linux triples and 0 on the six others. It compares formats, not triples, so it goes
+  quiet by itself on a triple whose compiler `long double` becomes the C library's, and fires
+  again there under `-mlong-double-64`, which clang accepts on the x86_64 triples only. M26's two
+  checks call it in place of M26's helper. On a triple where it returns a size,
+  `checkMSILLongDoubleArguments`, called in `Sema::CheckFormatArguments` right after a literal
+  format returns and before every other diagnostic of a format that is not a literal (so
+  `-Wformat-nonliteral`, `-Wformat-security` and `-Wmissing-format-attribute` do not change
+  whether it fires at a call that it checks; a second call, through
+  `checkMSILHandedOnFormatArguments` right before that return, takes the formats that a function
+  hands on, below), reports T-FX5-1 at each data argument of type `long double` of a
+  `printf`-family call and T-FX5-2 at each data argument of type `long double *` of a
+  `scanf`-family call, once per argument, with the argument's range (typedefs and qualifiers seen
+  through, `_Atomic` among them; an array argument has decayed to a pointer, and a pointer to an
+  array of `long double` (or of arrays of it), such as `&a` for an array `a` or a two-dimensional
+  array that has decayed to one, is reported too (Claude's choice from FX-5's review round 1, not
+  shown to the user with FX-5's text, which named a pointer to `long double`); an argument of a
+  dependent type is skipped). A
+  call is checked wherever clang checks its format: a function with a `printf` or `scanf` format
+  attribute, written in its declaration or clang's built-in one (the C library's `printf`,
+  `fprintf`, `sprintf`, `snprintf`, `scanf`, `fscanf`, `sscanf` and their `v` forms), variadic or
+  not, explicit imports (`import_module` and `import_name`) included, and a call through a pointer
+  or field declared with such an attribute. A format that is a literal on every path never reaches
+  the check; one with a literal branch (`c ? "%Lf" : fmt`) gets M26's text for that branch where
+  clang checks it and T-FX5-1 or T-FX5-2 for the argument (Claude's choice: both are reported). A
+  format that clang treats as checked elsewhere, a parameter of the enclosing function that the
+  call hands on under a format attribute of that function (`SLCT_UncheckedLiteral`), is checked by
+  `checkMSILHandedOnFormatArguments`. FX-5's text had such a format checked at the function's
+  callers only; review round 1 checked it where it is when the function's only matching attribute
+  was clang's own, and review round 2 replaced that with the rule below, which covers that case
+  (both Claude's choices, not shown to the user with FX-5's text). When the function's matching
+  attribute, of the call's format type and naming the format parameter, is written, not clang's
+  own, on its first declaration, which its callers see, every data argument of the call is checked
+  as for a format that is not a literal, except one that hands on a parameter of the function's
+  own at one of the attribute's data positions whose type the check reports at the function's
+  callers (`long double`; for `scanf`, a pointer to `long double`), as it is or through
+  parentheses, casts, `std::forward` or `std::move`: the callers report those, by M26's checks or
+  this one (`std::forward` and `std::move` count there only as clang's builtins, which
+  `-fno-builtin` and `-ffreestanding` turn off, as `-fno-builtin-std-forward` and
+  `-fno-builtin-std-move` turn off the one each names; under those switches such an argument is
+  reported inside the function too, as well as at its callers).
+  Otherwise every data argument of the call is checked there: when the function's only
+  matching attribute is clang's own, such as the one that `-Wmissing-format-attribute` adds where
+  its warning suggests one (the switch is also on with `-Wformat-nonliteral`, `-Wformat=2` and
+  `-Weverything`), which clang adds in this translation unit only, so that callers in other files
+  never see it; when the written attribute is only on the definition after a prototype without it,
+  or on a later declaration; and when the attribute that names the parameter has another format
+  type than the call's, which clang warns of. A `va_list` handed on has no data arguments to
+  check. A caller in a file whose own declaration of the function lacks the attribute makes a call
+  that clang does not check as a format call: case (4) of item 7 of 'Silent states with the user's
+  OK' above, by Claude's reading, which the user confirmed (2026-12-21; plan section 12's row
+  'Claude's four readings of the user's OKs (FX-5), confirmed'). With `-Wmissing-format-attribute`
+  the calls of a function that clang has given such an attribute are checked too, as calls of any
+  function with a format attribute. Other format types (`NSString`, `os_log`, `kprintf`, `strfmon`,
+  `strftime`) and other targets do not change.
+- **The two texts** (in the group `Format`, as M26's two are: `-Wno-error=format` makes T-FX5-2 a
+  warning, and `-Wno-format` silences both with every other format check). T-FX5-1, the warning
+  `warn_msil_printf_long_double_arg`: `'long double' argument with a format that is not a string
+  literal; an 'L' conversion makes the C library read a 16-byte native 'long double', but 'long
+  double' is an 8-byte 'double' on this MSIL target`. T-FX5-2, `warn_msil_scanf_long_double_arg`,
+  an error by default (`DefaultError`): `'long double *' argument with a format that is not a
+  string literal; an 'L' conversion makes the C library store a 16-byte native 'long double' into
+  an 8-byte 'double' on this MSIL target`. The size is the C library's (16 on the four Linux
+  triples). M26's two texts do not change.
+- **System headers.** All four diagnostics, M26's two and FX-5's, carry `ShowInSystemHeader`, so
+  they are reported in a system header too, such as an inline function of an installed library's
+  header. Before FX-5 clang dropped M26's reports there, its `DefaultError` `scanf` one included:
+  a literal `sscanf` `%Lf` in such a function compiled silently. Clang's own format warnings stay
+  hidden there, as upstream (Claude's choice).
+- **glibc's `_FORTIFY_SOURCE` wrappers, and the format checks that come back for their calls.**
+  With `_FORTIFY_SOURCE` and optimization, glibc's headers put functions of their own in the place
+  of some of the C library's, in one of two forms. From glibc 2.40 (FX-5's gate uses 2.43),
+  `<bits/stdio2.h>` and `<bits/syslog.h>` declare for clang, beside the C library's own
+  declarations, functions of the same names that are `overloadable`, take a `pass_object_size`
+  parameter (`pass_dynamic_object_size` at level 3) and have no format attribute: `sprintf`,
+  `vsprintf`, `snprintf` and `vsnprintf` from level 1, `syslog` and `vsyslog` from level 1 unless
+  a strict standard mode is asked for, and `printf`, `fprintf`, `vprintf`, `dprintf` and, with
+  `_GNU_SOURCE`, `asprintf`, `__asprintf` and `obstack_printf` from level 2. Overload resolution
+  picks them, and clang gives an `overloadable` or `static` function no built-in format attribute,
+  so before FX-5 clang checked no format of those calls, a literal `%L` included, with one
+  exception: clang gives every function named `asprintf` or `vasprintf` at file scope in C (in
+  C++, in an `extern "C"` block) a format attribute by its name (`format(printf, 2, 3)` or
+  `format(printf, 2, 0)`, in `Sema::AddKnownFunctionAttributes`, also under `-fno-builtin`), so
+  the overload of `asprintf` has one and clang checked its calls before FX-5 too. On the four
+  Linux triples `getMSILFortifyLibraryDecl` finds, for a callee at file scope that is
+  `overloadable` and has no format attribute, the file-scope declaration of its name that is not
+  `overloadable`, has format attributes (written, as glibc's `snprintf`, `dprintf` and `syslog`
+  have, or clang's built-in one, as its `printf` has) and has the callee's type apart from the
+  marks on its parameters (`pass_object_size` is part of a function's type), and `Sema::checkCall`
+  checks the call with that declaration's format attributes; the overload of `asprintf`, which has
+  an attribute of its own, is not matched, and its calls are checked once, by that attribute.
+  Before glibc 2.40, whose headers have no overloads for clang, levels 2 and 3 make `printf` and
+  `fprintf` in C macros that call `__printf_chk` and `__fprintf_chk` with a flag before the format
+  (`#define printf(...) __printf_chk (__USE_FORTIFY_LEVEL - 1, __VA_ARGS__)`), and
+  `<bits/stdio2-decl.h>` declares both without a format attribute; the other functions that its
+  macros call (`__builtin___sprintf_chk`, `__builtin___snprintf_chk`, `__dprintf_chk`,
+  `__syslog_chk`, ...) have format attributes. glibc 2.39, Ubuntu 24.04's, is such a glibc. On the
+  four Linux triples `getMSILFortifyChkLibraryDecl` finds, for a variadic callee at file scope
+  named `__printf_chk` or `__fprintf_chk` that is not `overloadable` and has no format attribute,
+  the file-scope declaration of `printf` or `fprintf` that is not `overloadable`, has format
+  attributes (written, or clang's built-in one) and has the callee's parameters without the
+  integer flag before the format, and `Sema::checkCall` checks the call with that declaration's
+  format attributes, their indices moved one place, past the flag, as clang's
+  `__builtin___printf_chk` and `__builtin___fprintf_chk` have them. Under `-fno-builtin` or
+  `-ffreestanding` glibc's `printf` and `fprintf` have no format attribute, so a call of
+  `__printf_chk` or `__fprintf_chk` is not checked there, as the plain calls are not. This second
+  rule is Claude's choice from FX-5's review round 1, not shown to the user with FX-5's text,
+  which named only the overloads; like the overload rule, which the user approved with that text,
+  it brings back clang's other warnings for the calls that it matches. Through either rule a call
+  gets M26's checks, FX-5's type check and, since that is how clang's format checker is reached,
+  clang's other checks of a format attribute (argument types and counts, `-Wformat-security`;
+  `-Wformat-nonliteral` and `-Wmissing-format-attribute` where they are on). Those come back for
+  such calls while the triple has the mismatch, as clang checks the same calls without
+  `_FORTIFY_SOURCE` and unlike native clang with the same headers, so a `-Werror` build can stop
+  at a warning that native clang does not give (`-Wno-error=format` lets it go on for the warnings of the group `Format`; the other format warnings that are on need their own switch, such as `-Wno-error=format-nonliteral` for `-Wformat-nonliteral` and `-Wmissing-format-attribute`, or `-Wno-error=format-pedantic` for `-pedantic`'s `-Wformat-pedantic`). Clang's
+  buffer-size warnings (`-Wformat-overflow`, `-Wformat-truncation`, `-Wfortify-source`) stay off
+  for these calls, as before. Only calls are checked, not an overload's body, and the overload
+  rule cannot see the body: it takes an overload of that type, a program's own included, for a
+  variant of the C library's function, as glibc's are. Nothing changes on the other triples or for
+  a callee that the rules do not match (an overload of another type, or one with a format
+  attribute of its own).
+- **x86_64 windows-gnu.** Until FX-5 M26's checks fired on every triple whose native `long double`
+  is wider than `double`, x86_64 windows-gnu among them. Its C runtimes, `msvcrt.dll` and the
+  UCRT, read and store `%L` as an 8-byte `double`: `05-variadics/msvcrt-ldfmt.test`, a
+  windows-msvc program, calls `msvcrt.dll`'s `vsprintf` and `sscanf` as explicit imports and the
+  UCRT's `snprintf` and `sscanf`, with formats built at run time; `%.3Lf|%d` of 2.5 and 7 prints
+  `2.500|7` through both printing functions, and `%Lf %d` stores 2.5 and 7 through both `sscanf`s
+  into a `long double` between two 16-byte guards that stay intact. So M26's reports there were
+  false, and they ended; windows-msvc, `aarch64-w64-windows-gnu` and the portable triples get
+  no report, as before. A native library's format function built by MinGW's own compilers,
+  which reads `%L` as a 16-byte x87 `long double`, is no longer reported there either (case
+  (7) of item 7 above).
+- **What the check cannot see**, silent with the user's OK until a native-width `long double` or
+  FX-3 is in on each Linux triple, at the latest until 2026-12-19, when the orchestrator stops and
+  asks the user (item 7 of 'Silent states with the user's OK' above, which lists the cases): a
+  `long double` handed on in a `va_list`, wide-character formats, calls through pointers or other
+  expressions without a format attribute, calls that clang does not check as format calls (the C
+  library's functions under `-fno-builtin` or `-ffreestanding` with glibc's headers, declarations
+  without a prototype), a `long double *` converted to another pointer type, another argument
+  that holds a `long double` or points to memory meant for one (a structure or union that starts
+  with one, a `_Complex long double`, a `char` buffer, a block of its size), and on aarch64
+  `strfmon` with `%Ln` or `%Li`. FX-5 adds no check in `msil-ld`, and does not report glibc's `ll`
+  and `q` or C23's `w64`, `wf16`, `wf32` and `wf64` before a floating conversion in a literal
+  format, which clang's own `-Wformat` warning `length modifier '<m>' results in undefined
+  behavior or no effect with 'f' conversion specifier` reports (before C23, clang reads the `w` of C23's modifiers as Microsoft's length modifier: that warning names `'w'` for `%wf16f`, `%wf32f` and `%wf64f`, and `%w64f` gets `invalid conversion specifier '6'` from `-Wformat-invalid-specifier`, which `-Wformat` includes).
+- **False positives and the way out.** The check cannot see the format, so it also reports
+  correct calls: one whose format has no `L` for that argument, and one of a program's own
+  format function (declared with `format(printf, ...)`) that reads an `L` as MSIL's 8-byte
+  `long double`. The user accepted this with the answer "(a) Park FX-3, go on" ('The check may
+  hit a few correct calls.'). In C++ under `-fno-builtin`, `-ffreestanding`,
+  `-fno-builtin-std-forward` or `-fno-builtin-std-move` it also reports, besides a format
+  function's callers, the correct call inside the function that hands its own `long double` or
+  `long double *` on through `std::forward` or `std::move` (part of review round 2's rule,
+  Claude's choice: 'What is checked, and where' above). The way out is the same for every report:
+  pass a `double` and drop the `L` (`%f`; for `scanf`, a `double *` with `%lf`), which is the same
+  value in an MSIL program. For such a call there is a second way out: hand the parameter on as it
+  is, since for a `long double` or a pointer `std::forward` and `std::move` change nothing.
+  `-Wno-error=format` makes T-FX5-2 a warning, also for a `-Werror` build that these warnings
+  stop, and `-Wno-format` silences all four with every other format check.
+- **Its end.** The check stands in for the right answer, which removes its reason on a triple: a
+  native-width `long double` there (the user's prov-1 pick, a later fidelity feature, tried in
+  Claude's prototype), after which the helper returns 0 there and the checks, and the other
+  format checks of glibc's wrappers that FX-5 brings back, go quiet by themselves; or FX-3's
+  format wrappers (parked: plan section 12's row 'Run order after FX-1, and FX-3 parked'). If
+  neither is in on a Linux triple by 2026-12-19, the orchestrator stops and asks the user.
+- **Hooks.** `DiagnosticSemaKinds.td` and `SemaChecking.cpp` keep M26's `hook` blocks in
+  `msil/utils/upstream-hooks.txt`, with FX-5's hunks in their comments (no new diagnostic group);
+  the `SemaChecking.cpp` block also runs `clang/test/Sema/overloadable.c` and `pass-object-size.c`
+  (calls of `overloadable` and `pass_object_size` functions on other targets, which the hunks in
+  `Sema::checkCall` leave alone) and, on other targets, where the type check's second call, for a
+  format that a function hands on, does nothing, `format-attr-missing.c`,
+  `format-attr-missing-gnu.c`, `format-attr-missing.cpp` and `format-attr-missing.m`
+  (`-Wmissing-format-attribute`'s warnings, notes and fix-its) and `clang/test/Sema/attr-format.c`
+  and `clang/test/SemaCXX/attr-format.cpp` (calls in which non-variadic format functions hand
+  their formats on), so the manifest has 494 lit inputs and `min-pass` 450, seven more each (`pass-object-size.c` was an input already, of the `SemaOverload.cpp` block).
+- **Tests.** `clang/test/Sema/msil-long-double-format.c`, rewritten for FX-5's keying (22 RUN
+  lines), in three sections. The C section (17 RUN lines): the `printf` warnings and the `scanf`
+  errors on the four Linux triples (with `-Wno-error=format`, on one x86_64 and one aarch64
+  triple, the `scanf` ones as warnings), nothing on `x86_64-w64-windows-gnu-msil` (where M26's
+  reports ended), `aarch64-w64-windows-gnu-msil`, both windows-msvc triples,
+  `msil64-unknown-dotnet` and `msil32-unknown-dotnet` or under `-Wno-format`, and a FileCheck run
+  that pins the flag `[-Wformat]` on T-FX5-1 and on T-FX5-2; M26's literal cases and the `va_list`
+  ones; with a format that is a parameter, T-FX5-1 at each `long double` argument of `printf`,
+  `fprintf`, `sprintf` and `snprintf` (two in one call give two; an `_Atomic long double` too), of
+  a program's own variadic function declared with `format(printf, 1, 2)` (a false positive; also
+  with GCC's spelling, `gnu_printf`), of a non-variadic one, of an explicit import and of a call
+  through a pointer or a field with a format attribute, and T-FX5-2 at each `long double *`
+  argument of `scanf`, `fscanf` and `sscanf`, a decayed array included, and at each pointer to an
+  `_Atomic long double` (in each spelling) or to an array of `long double` (`&a`, a
+  two-dimensional array that has decayed, and its address); nothing for `double` and `double *`
+  arguments, a `long double` before the format, a `va_list` handed to `vprintf` or `vsscanf`, a
+  function or a pointer without a format attribute, a wide format and a `long double *` cast to
+  `void *`, nor where the type check's two filters keep it out (a `long double` or a `long
+  double *` before the format of a `va_list` function, the arguments of a `format_matches`
+  function, and other format types: `strfmon` with a `long double` or a `long double *` and
+  `kprintf` with a `long double *`); the two forms of `?:`; non-variadic functions that hand their
+  formats on under a format attribute written on their first declaration (the definition, or a
+  prototype before it): nothing inside for a `long double` or `long double *` parameter of their
+  own at the attribute's data positions (handed on as it is, in parentheses or through a cast),
+  which T-FX5-1, T-FX5-2 and M26's text report at their
+  callers, and T-FX5-1 or T-FX5-2 inside for a `long double` made from a `double` parameter, the
+  address of a local `long double` handed to `sscanf`, a `long double` parameter before the data
+  positions and a `long double` handed to a non-variadic format function, whose callers pass a
+  `double`, a `double *` or an `int` at the data positions and get nothing; two whose attribute is
+  only on the definition, after a prototype without it: T-FX5-1 and T-FX5-2 inside, and at the
+  calls after the definition; a variadic function that passes a `long double` of its own to
+  `printf`: T-FX5-1 inside; a part marked as a system header (a line marker) with all four reports
+  and none of clang's own warnings; overloads in the shape of glibc's for `printf`, `snprintf`,
+  `vsnprintf`, `dprintf` and `syslog` in that part, and one outside it for a format function of
+  the program's own, whose calls get M26's text, T-FX5-1 and clang's own warnings for a `%d` with
+  a `double` and for `-Wformat-security`, and nothing through an overload of another type or on
+  the other triples; the overload rule's guards: an overload with a format attribute of its own
+  and one in the shape of glibc's `asprintf` (clang's attribute by its name), each call reported
+  once, and nothing through an overload when every declaration of its name with a format attribute
+  is `overloadable`; a second part marked as a system header, in the shape of glibc 2.39's
+  headers, with `printf` and `fprintf` as macros that call `__printf_chk` and `__fprintf_chk`,
+  declared without a format attribute, whose calls get M26's text, T-FX5-1 and clang's own
+  warnings; and a `-DPLAIN` pair that declares the C library's functions without format
+  attributes, as glibc's `<stdio.h>` does: the same reports through clang's built-in attributes,
+  and nothing with `-fno-builtin`. The `-Wformat=2` section (two RUN lines with `-DFORMAT2`, on
+  `x86_64-unknown-linux-gnu-msil` and `x86_64-w64-windows-gnu-msil`):
+  `-Wmissing-format-attribute`'s warning and note at the first call that hands a function's format
+  on, and on Linux T-FX5-1 or T-FX5-2 at that call when it passes a `long double` or a `long
+  double *` (reported before the warning) and at the calls after it, which the implicit attribute
+  leaves to callers that never see it, also where the format reaches the parameter through a
+  `const` local's initializer; nothing inside a function whose attribute is written. The C++
+  section (three RUN lines with `-x c++ -std=c++17`, on `x86_64-unknown-linux-gnu-msil`,
+  `aarch64-unknown-linux-musl-msil` and, with nothing, `x86_64-w64-windows-gnu-msil`): the calls
+  of member functions (a method and a constructor, whose attributes count the implicit `this`, and
+  a static one), the overload rule in C++ (an overload in an `extern "C"` block is matched, among
+  C++ overloads of the name the one of the overload's type is taken, and an overload in a
+  namespace or with another exception specification is not checked), an `__fprintf_chk` with a
+  format attribute of its own, whose calls are reported once, a `long double` handed on under a
+  written attribute through clang's builtin `std::forward` (a function template's pack) or
+  `std::move` (a function's own parameter), reported at the callers and not inside, and templates:
+  nothing at a definition, a report at each instantiation with `long double` or `long double *`,
+  none with `double`, and, in one that hands its format on under a written attribute, a pack
+  converted to `long double`, reported in the instantiation, the caller's `double` not. Every text
+  is pinned whole. `msil/test/M3/05-variadics/msvcrt-ldfmt.test`
+  (Windows triple only, with its `.expected` file): the probe of `msvcrt.dll`'s and the UCRT's
+  `%L` above, against the native oracle, which calls the UCRT's `vsprintf` and `sscanf` in place
+  of `msvcrt.dll`'s; it compiles without a diagnostic, since the Windows triples have no mismatch.
+  FX-5 adds no unit test.
+
+Tests in the tree after FX-5: `msil/test/M3` 91 (one more in `05-variadics`, which has nine),
+`clang/test/Sema/msil-long-double-format.c` rewritten, and, unchanged, `llvm/test/CodeGen/MSIL`
+186, `clang/test/CodeGen/MSIL` 48, `lld/test/MSIL` 146, `msil/test/Portable` 48,
+`msil/test/Programs` 248, `msil/test/harness` 160, `CLITests` with 499 tests in 23 suites and
+`MSILTests` with 136 tests in 12 suites.
+
 ## 3. What Phase 2 does not do
 
 Phase 2 is the linker phase; most of what it leaves out is Phase 3's (plan section 7, P3-A and
 P3-B). The middle column says what a program meets today, the last one where it is planned:
 plan section 6 splits Phase 3 into the milestones M24-M35, and the rows that M24, M25, M26,
-M27, MC-1 and R-a changed name theirs. The rows describe the host triples; what the portable triple
-`msil64-unknown-dotnet` leaves out, and until which step, is the table "What stays loud on
-msil64" in section 2, "The portable target msil64-unknown-dotnet (P-1a)", and the last rows
-below. The link-semantics matrix pins the Phase 2 diagnostic of each P3 row whose
+M27, MC-1, R-a and FX-5 changed name theirs. The rows describe the host triples; what the
+portable triple `msil64-unknown-dotnet` leaves out, and until which step, is the table "What
+stays loud on msil64" in section 2, "The portable target msil64-unknown-dotnet (P-1a)", and
+the last rows below. The link-semantics matrix pins the Phase 2 diagnostic of each P3 row whose
 milestone has not come (section 1).
 
 | Feature | Phase 2 | Planned |
@@ -6125,7 +6543,7 @@ milestone has not come (section 1).
 | .NET objects held in C as references (`T ^`) | done in R-a (section 2, "Real .NET references in C (R-a)"): a `CLI_TYPE` struct names a .NET class, and `T ^` references live in automatic variables and in the parameters and results of `static`, prototyped, non-variadic functions whose address is never taken, with `==`, `!=`, NULL, truth tests, `?:`, the conversion to `System.Object` and C casts that a cast stub checks when the program runs, and pass to managed calls with `ref` and `this-ref`; every other use is a named compile error (T-R1 to T-R24), behind which the backend's backstops (T-RB1 to T-RB12) refuse what other IR brings, and C memory keeps an object only as a ticket, a raw GCHandle number. Before R-a C held objects only as MC-1's GCHandle handles, and `^` was Apple's block pointer, refused without `-fblocks` | C++: R-a2, before P-2; external, exported and cross-file functions, function pointers, callbacks from .NET and perhaps globals: R-b; references across exception handlers and `setjmp`: EH-1 and EH-2; value types (`DateTime d`, `DateTime ^r`): after references VT-1 to VT-9 |
 | Atomics (`_Atomic`, `__atomic_*`, `__sync_*`) | error (only fences work): every atomic operation becomes a call of a function of libatomic's interface (`__atomic_load_4`, ...; since M25's lock-free cap of 8 bytes a 16-byte one is the generic `__atomic_load`, `__atomic_store`, ...), which `-S`, llc and `msil-ld --lto-emit-asm` report as `runtime helper '<name>' is an atomic operation that only msil-ld links` (until M25 `runtime helper '<name>' is not available for MSIL yet (phase 3)`). In a CIL object it is an undefined symbol, and since M24 `msil-ld` binds it natively only on the Linux triples, to `libatomic.so.1` when the link names it (`-latomic`, as a native build does; else `undefined symbol: <name>` with `>>> an atomic operation: link with -latomic, as a native build does`), never on the Windows triples (`>>> an atomic operation (libatomic's interface)`); the helper archive defines no `__atomic_*` function (compiler-rt's `atomic.c` stays out of it, R4/R5), and `__sync_*` names are compiler-runtime helpers, which never bind natively | M30 (the native lock path) |
 | Global destructors, `atexit` | error, also a destructor table (`.fini_array*`, `.CRT$XT*`) since M20 (`global destructors are not supported yet: <s> in <file>`). `atexit` binds to no native library: glibc defines it only in machine code (`symbol 'atexit' is defined only in native object code (.../libc_nonshared.a(atexit.oS)); MSIL cannot link machine code`), with a glibc sysroot that has `libc_nonshared.a`; with the E7 sysroot, whose `libc.so` script names no `libc_nonshared.a`, and on the Windows triples, whose UCRT does not export it, the link stops with `undefined symbol: atexit` (the matrix rows `p6-dtors`, `fini-array`, `crt-xt` and `atexit-order` pin these errors) | phase 3 (Design.md 4.1), which intercepts `atexit` |
-| `long double` | is `double` (8 bytes, 53-bit mantissa) on every MSIL triple, not an error. Differs from native on x86_64 Linux (glibc and musl) and x86_64 MinGW (`x86_64-w64-windows-gnu`), where it is the 80-bit x87 format in 16 bytes, and on aarch64 Linux, where it is IEEE binary128 in 16 bytes; matches native on windows-msvc (x86_64 and aarch64) and `aarch64-w64-windows-gnu`. Where it differs, the helper archive `clang_rt.builtins` forwards since M25 the native `long double` functions that have a `double` counterpart (`sqrtl`, `expl`, `powl`, `strtold`, `nexttoward`, ...: 170 of `msil-ld`'s 174 names) to that counterpart, and a native binding of one of the others (`fromfpl`, `fromfpxl`, `ufromfpl`, `ufromfpxl` and every `_Float64x` and `_Float128` function), or of any of them in a link without the archive, is the permanent link error `native function '<name>' (<module>) takes or returns a native 'long double', which is not supported for MSIL; the helper archive clang_rt.builtins forwards the 'long double' functions that have a 'double' counterpart` (section 2, "Native libraries and P/Invokes" and "The helper archive (M25)"; in M15-M24 every name was `... takes or returns a value that a P/Invoke cannot pass natively yet (phase 3)`); windows-msvc and `aarch64-w64-windows-gnu` bind them. Since M26 an `L` length modifier before a floating conversion of a `printf` format is a clang warning on the triples where `long double` differs, and of a `scanf` format an error (section 2, M26), and c-testsuite's `00204`, which prints `%Lf`, is excluded on linux-gnu (section 1). **Known gap** on the Linux triples: an `L` conversion in a format built at run time is not reported, nor, with `_FORTIFY_SOURCE`, one in a call of glibc's wrappers of `printf`, `sprintf`, `syslog` and their kin, written out or not, nor one in a system header, so `printf` reads and `scanf` stores a 16-byte native `long double` where MSIL passed or owns 8 bytes. With the user's answer "(a) Park FX-3, go on" (2026-11-25; plan section 12's rows for FX-5) the step FX-5 makes clang report a `long double` argument of such a `printf` call and a `long double *` argument of such a `scanf` call, checks the wrapped calls as the C library's own, reports in system headers too, and stops the reports of `%L` on x86_64 MinGW, whose C runtimes read it as an 8-byte `double`; until FX-5 this stays silent, and what its check cannot see stays silent until a native-width `long double` or FX-3, with the user's OK, bounded at 2026-12-19 (section 2, item 6 of 'Silent states with the user's OK') | permanent (Design.md 3; section 6, item 14); native `long double` functions: forwarded in M25, the others permanent errors; `%L` in formats built at run time: FX-5's check, then a native-width `long double` (a later feature) or FX-3 (parked) |
+| `long double` | is `double` (8 bytes, 53-bit mantissa) on every MSIL triple, not an error. Differs from native on x86_64 Linux (glibc and musl) and x86_64 MinGW (`x86_64-w64-windows-gnu`), where it is the 80-bit x87 format in 16 bytes, and on aarch64 Linux, where it is IEEE binary128 in 16 bytes; matches native on windows-msvc (x86_64 and aarch64) and `aarch64-w64-windows-gnu`. Where it differs, the helper archive `clang_rt.builtins` forwards since M25 the native `long double` functions that have a `double` counterpart (`sqrtl`, `expl`, `powl`, `strtold`, `nexttoward`, ...: 170 of `msil-ld`'s 174 names) to that counterpart, and a native binding of one of the others (`fromfpl`, `fromfpxl`, `ufromfpl`, `ufromfpxl` and every `_Float64x` and `_Float128` function), or of any of them in a link without the archive, is the permanent link error `native function '<name>' (<module>) takes or returns a native 'long double', which is not supported for MSIL; the helper archive clang_rt.builtins forwards the 'long double' functions that have a 'double' counterpart` (section 2, "Native libraries and P/Invokes" and "The helper archive (M25)"; in M15-M24 every name was `... takes or returns a value that a P/Invoke cannot pass natively yet (phase 3)`); windows-msvc and `aarch64-w64-windows-gnu` bind them. Since M26 clang's format checker reports an `L` length modifier before a floating conversion of a literal `printf` format as a warning and of a `scanf` format as an error, since FX-5 only where the C library reads `%L` as another `long double` than MSIL's: on the Linux triples (until FX-5 also on x86_64 MinGW, whose C runtimes `msvcrt.dll` and the UCRT read `%L` as an 8-byte `double`, so those reports were false). Since FX-5 clang also reports there each `long double` argument of a `printf`-family call whose format is not a string literal (a warning) and each `long double *` argument of such a `scanf`-family call (an error), in system headers too, and checks the calls of glibc's `_FORTIFY_SOURCE` wrappers without a format attribute (its overloads for clang, and before glibc 2.40 `__printf_chk` and `__fprintf_chk`) with the C library's own declarations (section 2, M26 and "`%L` in formats built at run time: clang's check of `long double` arguments (FX-5)"). c-testsuite's `00204`, which prints `%Lf`, is excluded on linux-gnu (section 1). **Known gap** on the Linux triples: what FX-5's check cannot see, in which `printf` reads, and `scanf` stores, a 16-byte native `long double` where MSIL passed or owns 8 bytes, without a diagnostic: a `long double` handed on in a `va_list`, wide-character formats, calls through pointers or other expressions without a format attribute, calls that clang does not check as format calls (the C library's functions under `-fno-builtin` or `-ffreestanding`, declarations without a prototype), a `long double *` converted to another pointer type, another argument that holds a `long double` or points to memory meant for one (a structure or union that starts with one, a `_Complex long double`, a `char` buffer, a block of its size), and on aarch64 `strfmon` with `%Ln` or `%Li`; and on x86_64 MinGW, since FX-5, a `%L` passed to a native library's format function that reads it as a 16-byte `long double` (one built by MinGW's own compilers). These are silent with the user's OK until a native-width `long double` or FX-3 is in on each Linux triple (on x86_64 MinGW neither ends it), at the latest until 2026-12-19, when the orchestrator stops and asks the user (section 2, item 7 of 'Silent states with the user's OK'). The check also reports a few correct calls; passing a `double` and dropping the `L` avoids every report | permanent (Design.md 3; section 6, item 14); native `long double` functions: forwarded in M25, the others permanent errors; `%L` in formats built at run time: FX-5's check (done), then a native-width `long double` (a later feature) or FX-3 (parked) |
 | The compiler-rt helpers: conversions between `_Float16` and `__int128` and from `__int128` to `__bf16` (helpers `__extendhfsf2`, `__truncsfhf2`, `__truncsfbf2`), `_Float16`/`__bf16` arithmetic and the rounding conversions from `float` and `double` to `__bf16` (`__truncsfbf2`, `__truncdfbf2`), C `_Complex` multiplication and division, `__builtin_powi` | done in M25: the helper archive `clang_rt.builtins` defines them (compiler-rt's `GENERIC_SOURCES` and `BF16_SOURCES` less the `*ti*`, fp128, x87, hosted and atomic sources), and `msil-ld` links the members that a program calls into its output, through CIL objects and LTO (section 2, "The helper archive (M25)"). `-S` and llc link no archive, so there a call of such a helper is `runtime helper '<name>' needs the helper archive clang_rt.builtins, which only msil-ld links` (until M25 `runtime helper '<name>' is not available for MSIL yet (phase 3)`, and for the `_Complex` helpers `undefined function '__muldc3' is not defined in this module and is not a Phase-1 import ...`); `msil-ld --lto-emit-asm` gives that text only for a helper call that code generation creates after LTO, and a helper that the program calls itself (`__muldc3`) stops it at the archive's member, `<archive>(<member>): --lto-emit-asm cannot link CIL objects; link without --lto-emit-asm`, or, without the archive, at the undefined-symbol report below. `_Float16 _Complex` products and quotients that clang does not promote to `float` (on the aarch64 triples, or with `-fexcess-precision=16`) call `__mulhc3` and `__divhc3`, which no archive defines, so such a program fails to link. In a link without the archive (`-nostdlib`, `-nodefaultlibs`, an archive not built) a helper is `undefined symbol: <name>` with `>>> a compiler runtime helper: link the toolchain's helper archive clang_rt.builtins`, and one that the archive leaves out the same with `>>> a compiler runtime helper that the toolchain's helper archive clang_rt.builtins does not define`; none binds to a native library (since M24, the `_Complex` helpers since M25; before, a link for a Linux triple that included `libgcc_s.so.1` bound them there). `__int128` division, the plain conversions and those from `__bf16` to `__int128` are inline since M12, the strict (constrained) conversions between floating point and `__int128` since M24 (they named `__fixdfti`, `__floattidf`, ... until then), and `__bf16` parameters, results and the extension to `float` need no helper since M24 (section 2) | done (M25) |
 | `__float128` and `x86_fp80`; changing the rounding mode with `__builtin_set_flt_rounds` (`llvm.set.rounding`); LLVM IR's `llvm.get.fpenv`, `llvm.set.fpenv`, `llvm.get.fpmode` and `llvm.set.fpmode` | error (CIL has neither type, rounds to nearest and has no FP exceptions): `floating-point type '<type>' is not supported for MSIL` (where clang accepts `__float128`, and for `x86_fp80` in LLVM IR), `changing the floating-point rounding mode is not supported for MSIL` and `floating-point environment access ('<intrinsic>') is not supported for MSIL` | |
 | The C library's floating-point environment on the host triples: `fesetround`, `fegetround`, `feclearexcept`, `fetestexcept` and the rest of `<fenv.h>`, also with `#pragma STDC FENV_ACCESS ON`, `-frounding-math`, `-ffp-model=strict` or `-ffp-exception-behavior=strict` | no diagnostic: the functions bind natively and set or read the thread's own mode and flags, but CIL has one rounding mode and no FP exceptions, so clang's constrained operations compile as plain ones (plan section 12's row 'M5.a extended (constrained floating point and rounding mode)', 2026-10-13, Claude's decision), and the pragma and the options are accepted silently, unlike on `msil64-unknown-dotnet`, where clang says they are ignored. Above `-O0` the compiler moves and folds arithmetic across the calls (Claude's runs, 2026-11-25: at `-O2` on x86_64 Linux 11 of 16 small cases wrong, native clang none, and the 3 tried on Windows wrong); at `-O0` the arithmetic follows the thread's mode on x64, but .NET's JIT may round a division of two constants to nearest; `FLT_ROUNDS` is always 1; on Linux .NET's JIT sets the `inexact` flag when it compiles a function. Until 2026-11-26 this row said `error` for these, which was wrong: there was no error. **Known gap**: silent until a step makes the compiler keep the arithmetic in order against these calls, as far as .NET allows (the user's answer "(b) Make it right" (2026-11-26) to Claude's question on rounding modes; plan section 12's row 'Rounding modes and the floating-point environment kept in order (user, 2026-11-26)'); that step has no text or place yet; until the small step right after EH-0, which adds a warning that only reports (the compiled code unchanged) when a program uses the pragma or these options, the state is silent with the user's OK ("(a) Warn after EH-0", 2026-11-26), and whatever is still silent on 2026-12-19 Claude brings back to the user | the step of the user's answer, not yet designed or placed: the compiler keeps the order; constants that .NET's JIT folds and .NET's `inexact` flag stay wrong, so a warning stays for them |
@@ -6519,3 +6937,16 @@ approval of the exact text ("(a) Apply as shown", chat, 2026-11-23; plan section
 'Design.md edit (FX-1), as approved'). Item 22 was the one item of 16-23 that the user's pick
 on the review page (2026-11-04, item prov-3) did not approve as applied; section 2, "The fix
 steps and the temporary warning after R-a (FX-1 to FX-4)", describes what FX-1 built.
+
+FX-5's Design.md edit replaced 4.7's `long double` bullet, which FX-3's plan commit had made
+describe FX-3's wrappers (which the tree does not have while FX-3 is parked), with one that
+describes FX-5's check: on the Linux triples clang reports an `L` in a `printf`- or
+`scanf`-family format, also where glibc's `_FORTIFY_SOURCE` wrappers stand in for the C
+library's functions, and, when the format is not a string literal, a `long double` argument
+(to `scanf`, a `long double *`); a `long double` that reaches the C library in a `va_list`,
+through a function pointer without a format attribute or with a wide-character format is not
+seen; and x86_64 MinGW's C runtimes read `L` as a `double`, so clang reports nothing there. It
+was applied to [Design.md](Design.md) with FX-5's plan commit on 2026-11-26, with the user's
+approval of the exact text ("(a) Apply as shown", chat, 2026-11-26; plan section 12's row
+'Design.md edit (FX-5), as approved'); section 2, "The fix steps and the temporary warning
+after R-a (FX-1 to FX-4)", describes what FX-5 built.

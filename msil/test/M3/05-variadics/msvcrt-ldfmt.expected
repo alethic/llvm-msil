@@ -1,0 +1,6 @@
+msvcrt vsprintf: 7 "2.500|7": 8-byte double
+ucrt snprintf: 7 "2.500|7": 8-byte double
+msvcrt sscanf: 2 items, value 2.500, int 7, guards intact, sizeof(long double) 8: 8-byte double
+ucrt sscanf: 2 items, value 2.500, int 7, guards intact, sizeof(long double) 8: 8-byte double
+both C runtimes read and store %L as an 8-byte double: yes
+[exit 0]

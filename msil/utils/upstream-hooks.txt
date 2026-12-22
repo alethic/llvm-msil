@@ -209,8 +209,21 @@
 # and that build no longer exists); it passed by hand with R-a's build. Its other lit lines,
 # basic.c and vla.c, are inputs of CIRGenFunction.cpp's block, and the three pragma-weak tests
 # that the SemaDeclAttr.cpp block names for its DeclApplyPragmaWeak hook (review round 3) are
-# inputs of SemaDecl.cpp's block: 426 + 60 + 1 = 487 inputs in all.
-min-pass 443
+# inputs of SemaDecl.cpp's block: 426 + 60 + 1 = 487 inputs in all. FX-5 (plan section 6, FX-5.d)
+# adds 7 inputs for SemaChecking.cpp, none of them an input before: clang/test/Sema/overloadable.c
+# (clang/test/Sema/pass-object-size.c, the block's other new lit line of FX-5's first version, was
+# already an input, for SemaOverload.cpp); for the type check's second call, for a format that a
+# function hands on, the four tests of -Wmissing-format-attribute,
+# clang/test/Sema/format-attr-missing.c, format-attr-missing-gnu.c, format-attr-missing.cpp and
+# format-attr-missing.m (FX-5's review round 1: a format that a format attribute of clang's own,
+# such as the one that CheckMissingFormatAttribute adds, leaves to the callers), and
+# clang/test/Sema/attr-format.c and clang/test/SemaCXX/attr-format.cpp (its review round 2: the
+# formats that non-variadic format functions hand on). The first five passed on the development
+# host with the build of FX-5's first version, before its review round 1, and the two attr-format
+# tests with its build after review round 1; the build before FX-5's changes no longer exists, but
+# FX-5's hunks act on MSIL triples only, and the tests compile for the host's default triple, so
+# every one of these builds gives them the same result: 450 = 443 + 7, for 494 inputs in all.
+min-pass 450
 
 fork-only .github/workflows/msil-ci.yml
 fork-only clang/lib/Basic/Targets/MSIL.h
@@ -240,7 +253,8 @@ fork-only clang/test/Driver/msil-toolchain.c
 # keeping clang_rt.builtins), and init-msil-portable.c the portable predefines (5.18.3).
 fork-only clang/test/Preprocessor/init-msil-portable.c
 fork-only clang/test/Preprocessor/init-msil.c
-# The %L format diagnostics of MSIL triples (plan 5.13.5, R15; M26).
+# The %L format diagnostics of MSIL triples (plan 5.13.5, R15; M26), and since FX-5 the check
+# of 'long double' arguments of formats that are not string literals.
 fork-only clang/test/Sema/msil-long-double-format.c
 # Managed calls from C and C++ (plan 5.20, MC-1): the Sema checks of msil_method and msil_catch
 # (SemaMSILManagedCall.cpp with its file-private header, which only SemaDeclAttr.cpp and
@@ -434,6 +448,14 @@ hook clang/include/clang/Basic/DiagnosticDriverKinds.td
 hook clang/include/clang/Basic/DiagnosticSemaKinds.td
   # M26 (plan 5.13.5, R15): warn_msil_printf_long_double and warn_msil_scanf_long_double, which
   # SemaChecking.cpp reports for a format's 'L' length modifier on MSIL triples.
+  # FX-5 (plan section 6, FX-5.a): warn_msil_printf_long_double_arg (T-FX5-1) and
+  # warn_msil_scanf_long_double_arg (T-FX5-2, DefaultError), right after M26's two and before
+  # MC-1's block, which SemaChecking.cpp reports for a 'long double' argument of a printf-family
+  # call, and a 'long double *' argument of a scanf-family call, whose format is not a string
+  # literal, on the MSIL triples whose C library reads and stores another 'long double' (the
+  # four Linux triples); and ShowInSystemHeader on M26's two diagnostics and on these two, so
+  # that a call in a system header (an inline function of an installed library's header) is
+  # reported too. M26's texts do not change; msil-long-double-format.c pins all four whole.
   # MC-1 (plan 5.20.3 MS7): the err_msil_* errors of the managed-call checks (T-M1 to T-M6 and
   # T-M11 to T-M15) in one block after M26's two warnings, without InGroup. MC-1's
   # leftover-audit fixes D6 and D11 (the section 12 row '5.20.3's text table gains T-M19 to
@@ -456,7 +478,7 @@ hook clang/include/clang/Basic/DiagnosticSemaKinds.td
   # a fourth %select choice in MC-1's err_msil_method_conversion, "the 'this' reference", for
   # T-M3 and T-M4 of a managed call whose 'this' is a reference (5.21.9 RM4). R-a's Sema tests
   # pin each text whole.
-  none adds two diagnostics (warn_msil_printf_long_double, and warn_msil_scanf_long_double with DefaultError) in the existing group Format, and MC-1's managed-call errors and R-a's .NET reference errors and notes in no group; no new group, so Misc/warning-flags.c (which needs diagtool, not built; it lists warnings without a group, never errors) and the group tables are unchanged, and SemaChecking.cpp's block runs the format tests that report the group's other diagnostics
+  none adds four diagnostics in the existing group Format (M26's warn_msil_printf_long_double, and warn_msil_scanf_long_double with DefaultError; FX-5's warn_msil_printf_long_double_arg, and warn_msil_scanf_long_double_arg with DefaultError; all four with ShowInSystemHeader), and MC-1's managed-call errors and R-a's .NET reference errors and notes in no group; no new group, so Misc/warning-flags.c (which needs diagtool, not built; it lists warnings without a group, never errors) and the group tables are unchanged, and SemaChecking.cpp's block runs the format tests that report the group's other diagnostics
   fork clang/test/Sema/msil-long-double-format.c
   fork clang/test/Sema/attr-msil-method.c
   fork clang/test/SemaCXX/attr-msil-method.cpp
@@ -1014,12 +1036,55 @@ hook clang/lib/Sema/SemaCast.cpp
   fork clang/test/Sema/msil-ref-ops.c
 
 hook clang/lib/Sema/SemaChecking.cpp
-  # M26 (plan 5.13.5, R15): the format checker's 'L' length modifier on MSIL triples (printf
-  # and scanf families); the format tests show that other targets keep their diagnostics.
+  # M26 (plan 5.13.5, R15): the format checker's 'L' length modifier on MSIL triples (printf and
+  # scanf families); the format tests show that other targets keep their diagnostics. FX-5 (plan
+  # section 6, FX-5.a), in one block of six helpers right before Sema::checkCall:
+  # getMSILLongDoubleMismatchSize in place of M26's getMSILNativeLongDoubleSize (a table of the C
+  # library's 'long double' per MSIL host triple, compared with the target's format: 16 on the
+  # four Linux triples, 0 on the Windows and portable ones), which M26's two handlers now call;
+  # checkMSILLongDoubleArguments, called in Sema::CheckFormatArguments right after a literal
+  # format returns, which reports T-FX5-1 at a 'long double' argument of a printf-family call and
+  # T-FX5-2 at a pointer to 'long double' (_Atomic seen through, and a pointer to an array of
+  # 'long double' too) of a scanf-family call whose format is not a string literal
+  # (DiagnosticSemaKinds.td's block), the types by isMSILLongDoubleArgType;
+  # checkMSILHandedOnFormatArguments, called right before that return for a format that is a
+  # parameter of the enclosing function, handed on under a format attribute of that function
+  # (SLCT_UncheckedLiteral), which runs that check on the call's data arguments (FX-5's review
+  # rounds 1 and 2): when that function's attribute of the call's format type that names the
+  # parameter is written on its first declaration, which its callers see, on all but those that
+  # hand on the function's own parameters at the attribute's data positions with a type that the
+  # check reports at its callers (as they are or through parentheses, casts, or clang's builtin
+  # std::forward or std::move), and otherwise on all of them (an attribute of clang's own only,
+  # such as the one that CheckMissingFormatAttribute adds at an earlier call for
+  # -Wmissing-format-attribute, which callers in other files never see, a written one only on
+  # the definition after a prototype without it or on a later declaration, or one of another
+  # format type);
+  # getMSILFortifyLibraryDecl, with a loop in Sema::checkCall after its FormatAttr loop, which
+  # checks a call of an 'overloadable' callee without a format attribute (glibc's _FORTIFY_SOURCE
+  # overloads, whose pass_object_size parameters are part of their type) with the format
+  # attributes of the non-overloadable declaration of its name; and getMSILFortifyChkLibraryDecl,
+  # with a loop after that one, which checks a call of __printf_chk or __fprintf_chk without a
+  # format attribute (glibc before 2.40 calls them from its printf and fprintf macros at
+  # _FORTIFY_SOURCE levels 2 and 3) with the format attributes of printf or fprintf, their indices
+  # moved one place, past the flag. overloadable.c and pass-object-size.c show that calls of
+  # 'overloadable' and pass_object_size functions on other targets, which those loops leave alone,
+  # keep their diagnostics; on other targets, where checkMSILHandedOnFormatArguments does nothing,
+  # the four format-attr-missing tests show that -Wmissing-format-attribute's warnings, notes and
+  # fix-its do not change, and attr-format.c (forward_fixed) and attr-format.cpp (the format
+  # templates, and foo::format, which hands its format on to printf) that the format checks of the
+  # calls in which non-variadic format functions hand their formats on do not either.
+  lit clang/test/Sema/attr-format.c
+  lit clang/test/SemaCXX/attr-format.cpp
   lit clang/test/Sema/builtins.c
   lit clang/test/CodeGen/cfstring.c
+  lit clang/test/Sema/format-attr-missing.c
+  lit clang/test/Sema/format-attr-missing-gnu.c
+  lit clang/test/Sema/format-attr-missing.cpp
+  lit clang/test/Sema/format-attr-missing.m
   lit clang/test/Sema/format-strings.c
   lit clang/test/Sema/format-strings-scanf.c
+  lit clang/test/Sema/overloadable.c
+  lit clang/test/Sema/pass-object-size.c
   fork clang/test/CodeGen/MSIL/triples.c
   fork clang/test/Sema/msil-long-double-format.c
 

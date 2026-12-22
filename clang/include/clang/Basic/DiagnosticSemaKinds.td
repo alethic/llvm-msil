@@ -10869,11 +10869,21 @@ def warn_scanf_scanlist_incomplete : Warning<
 def warn_msil_printf_long_double : Warning<
   "the 'L' length modifier makes the C library read a %0-byte native "
   "'long double', but 'long double' is an 8-byte 'double' on this MSIL target">,
-  InGroup<Format>;
+  InGroup<Format>, ShowInSystemHeader;
 def warn_msil_scanf_long_double : Warning<
   "the 'L' length modifier makes the C library store a %0-byte native "
   "'long double' into an 8-byte 'double' on this MSIL target">,
-  InGroup<Format>, DefaultError;
+  InGroup<Format>, DefaultError, ShowInSystemHeader;
+def warn_msil_printf_long_double_arg : Warning<
+  "'long double' argument with a format that is not a string literal; an 'L' "
+  "conversion makes the C library read a %0-byte native 'long double', but "
+  "'long double' is an 8-byte 'double' on this MSIL target">,
+  InGroup<Format>, ShowInSystemHeader;
+def warn_msil_scanf_long_double_arg : Warning<
+  "'long double *' argument with a format that is not a string literal; an "
+  "'L' conversion makes the C library store a %0-byte native 'long double' "
+  "into an 8-byte 'double' on this MSIL target">,
+  InGroup<Format>, DefaultError, ShowInSystemHeader;
 // Managed calls from C and C++: msil_method and msil_catch.
 def err_msil_method_not_declaration : Error<
   "'msil_method' is only allowed on a function declaration without a body">;

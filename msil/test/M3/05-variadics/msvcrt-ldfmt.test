@@ -1,0 +1,134 @@
+# msvcrt.dll and the UCRT read and store %L as an 8-byte 'double', so clang's 'long double' format checks are off on x86_64 windows-gnu: vsprintf and sscanf of msvcrt.dll through explicit imports, snprintf and sscanf of the UCRT, with formats built at run time.
+# Clang checks 'long double' formats (plan 5.15.2, 'long double formats
+# (R15)', as the section 12 row 'FX-5's design' amends it): a warning at an
+# 'L' before a floating conversion in a literal printf-family format and an
+# error at one in a literal scanf-family format, and, for a format that is
+# not a string literal, a warning at each 'long double' argument of a
+# printf-family call and an error at each 'long double *' argument of a
+# scanf-family call. It does so only on the MSIL triples whose C library
+# reads an 'L' conversion as a 'long double' of another format than the
+# compiler's 8-byte 'double': the four Linux triples, whose glibc and musl
+# read 16 bytes (the x87 format on x86_64, binary128 on aarch64). The native
+# 'long double' of x86_64 windows-gnu is the 16-byte x87 type too, but that
+# triple's C runtimes are msvcrt.dll and the UCRT, and this test shows that
+# both read and store %L as an 8-byte 'double', as MSVC's 'long double' is.
+# That is why, in clang's table of C libraries (getMSILLongDoubleMismatchSize
+# in clang/lib/Sema/SemaChecking.cpp), both read 'L' as an 8-byte 'double',
+# and the checks are off on x86_64 windows-gnu, whose C runtimes these are,
+# as on windows-msvc, whose C runtime is the UCRT. The test is an
+# x86_64-pc-windows-msvc-msil program that calls msvcrt.dll's vsprintf
+# through an explicit import (import_module and import_name, plan 5.10.7)
+# with a va_list that the program builds (its own variadic function), and
+# msvcrt.dll's sscanf through an explicit variadic import (called with
+# fixed arity, plan 5.15.2), and the UCRT's snprintf and sscanf of
+# <stdio.h> (inline C over __stdio_common_vsprintf and
+# __stdio_common_vsscanf): '%.3Lf|%d' of (2.5, 7) must print '2.500|7', and
+# '%Lf %d' of '2.5 7' must store 2.5 and 7, the 'long double' lying between
+# two 16-byte guards filled with 0xA5, which must stay intact. Every format
+# is built at run time through a volatile copy, so clang sees no literal
+# format: on a Linux triple the checks would report the 'long double'
+# argument of snprintf and the 'long double *' argument of sscanf here, and
+# on this triple, which has no mismatch, the program compiles without a
+# diagnostic. The native oracle builds the same program with the UCRT's
+# vsprintf and sscanf in place of msvcrt.dll's (msvcrt.dll is no import
+# library of a native MSVC link) and prints the same transcript. msvcrt.dll
+# exists on Windows only, so the test runs only on the Windows triple.
+# Plan 5.15.2, 5.17.13 (FX-5, M3/05-variadics).
+# REQUIRES: msil-triple-windows
+# RUN: rm -rf %t && split-file %s %t
+# REDEFINE: %{msil_srcs} = %t/probe.c
+# RUN: %{msil_prog}
+#--- probe.c
+#define _CRT_SECURE_NO_WARNINGS
+#include <stdarg.h>
+#include <stdio.h>
+#include <string.h>
+
+#ifdef __MSIL__
+/* msvcrt.dll's own functions: an explicit va_list import and an explicit
+   variadic import, called with fixed arity. */
+int msvcrt_vsprintf(char *, const char *, va_list)
+    __attribute__((import_module("msvcrt.dll"), import_name("vsprintf")));
+int msvcrt_sscanf(const char *, const char *, ...)
+    __attribute__((import_module("msvcrt.dll"), import_name("sscanf")));
+#else
+#define msvcrt_vsprintf vsprintf
+#define msvcrt_sscanf sscanf
+#endif
+
+static volatile char printf_src[] = "%.3Lf|%d";
+static volatile char scanf_src[] = "%Lf %d";
+
+/* Copies a volatile format into dst. */
+static void build(char *dst, volatile char *src, size_t n) {
+  for (size_t i = 0; i < n; ++i)
+    dst[i] = src[i];
+}
+
+/* The program's own va_list, handed to msvcrt.dll's vsprintf. */
+static int via_msvcrt(char *out, const char *fmt, ...) {
+  va_list ap;
+  va_start(ap, fmt);
+  int r = msvcrt_vsprintf(out, fmt, ap);
+  va_end(ap);
+  return r;
+}
+
+struct guarded {
+  unsigned char before[16];
+  long double v;
+  unsigned char after[16];
+};
+
+static int guards_ok(const struct guarded *g) {
+  for (int i = 0; i < 16; ++i)
+    if (g->before[i] != 0xA5 || g->after[i] != 0xA5)
+      return 0;
+  return 1;
+}
+
+static int report_scan(const char *who, int got, const struct guarded *g,
+                       int i) {
+  int ok = got == 2 && guards_ok(g) && g->v == 2.5 && i == 7;
+  printf("%s sscanf: %d items, value %.3f, int %d, guards %s, sizeof(long "
+         "double) %d: %s\n",
+         who, got, (double)g->v, i, guards_ok(g) ? "intact" : "CLOBBERED",
+         (int)sizeof(long double), ok ? "8-byte double" : "NOT an 8-byte double");
+  return ok;
+}
+
+int main(void) {
+  char pfmt[sizeof printf_src], sfmt[sizeof scanf_src], out[64];
+  build(pfmt, printf_src, sizeof printf_src);
+  build(sfmt, scanf_src, sizeof scanf_src);
+  int all = 1;
+
+  memset(out, 0, sizeof out);
+  int n = via_msvcrt(out, pfmt, 2.5L, 7);
+  int ok = n == 7 && strcmp(out, "2.500|7") == 0;
+  printf("msvcrt vsprintf: %d \"%s\": %s\n", n, out,
+         ok ? "8-byte double" : "NOT an 8-byte double");
+  all &= ok;
+
+  memset(out, 0, sizeof out);
+  n = snprintf(out, sizeof out, pfmt, 2.5L, 7);
+  ok = n == 7 && strcmp(out, "2.500|7") == 0;
+  printf("ucrt snprintf: %d \"%s\": %s\n", n, out,
+         ok ? "8-byte double" : "NOT an 8-byte double");
+  all &= ok;
+
+  struct guarded g;
+  int i = 0;
+  memset(&g, 0xA5, sizeof g);
+  int got = msvcrt_sscanf("2.5 7", sfmt, &g.v, &i);
+  all &= report_scan("msvcrt", got, &g, i);
+
+  i = 0;
+  memset(&g, 0xA5, sizeof g);
+  got = sscanf("2.5 7", sfmt, &g.v, &i);
+  all &= report_scan("ucrt", got, &g, i);
+
+  printf("both C runtimes read and store %%L as an 8-byte double: %s\n",
+         all ? "yes" : "NO");
+  return all ? 0 : 1;
+}
