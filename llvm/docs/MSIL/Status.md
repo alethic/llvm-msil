@@ -4283,10 +4283,12 @@ handles (Q25 (a)), throwing UTF-8 and UTF-32 decoders (Q26 (a)) and no delegates
     parameter of another type T-M5. The C result corresponds to the CIL result, to the
     constructed object (or array) for `.ctor`, and to the field's type for a field.
   - A catch type listed twice and a CODE out of range are T-M15. `System.Object`,
-    `System.Exception`, `System.SystemException` and the `ExternalException` family
-    (`System.Runtime.InteropServices.ExternalException`, `SEHException`) are refused for good
-    (T-M11): they would hide unrelated failures, and `ExternalException` carries M27's
-    `longjmp`.
+    `System.Exception`, `System.SystemException`,
+    `System.Runtime.InteropServices.ExternalException` and `SEHException` are refused (T-M11).
+    From MC-4 all but `ExternalException` may be listed, the first three as catch-all entries
+    after every other entry, which let every `ExternalException`, M27's `longjmp` carrier
+    among them, pass (plan 5.20.3 MS6, as plan section 12's row 'Catch-alls in `msil_catch`
+    (CATCH-1)' writes it).
 
   The texts (plan 5.20.3's table, each pinned whole by MC-1's tests; `<f>` is the function's
   name as written in source, and in the backend and `msil-ld` the stub's name without its
@@ -4526,7 +4528,7 @@ handles (Q25 (a)), throwing UTF-8 and UTF-32 decoders (Q26 (a)) and no delegates
   MC-1 defines no exception type and shares none between assemblies (the one exception that a
   stub throws itself, the `System.InvalidProgramException` of whole-program text's failed `enum`
   test, comes before the `msil_catch` clause, so no entry maps it), and since
-  T-M11 keeps the `ExternalException` family out of every filter, M27's `setjmp` filters and the stubs' filters never see each other's exceptions.
+  T-M11 refuses the entries that would match M27's carrier, M27's `setjmp` filters and the stubs' filters never see each other's exceptions.
   For C++ callers MX1 means nothing yet: an exception that escapes a stub, with or without
   `msil_catch`, runs no destructor of the C++ frames it crosses, no `catch`, `catch (...)`
   included, sees it, and a `noexcept` declaration does not stop it, without a report. The MSIL
