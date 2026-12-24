@@ -508,13 +508,24 @@ getObjectReferences(const Symbol *sym, bool liveOnly, bool includeLTO) {
   return refs;
 }
 
+// Prints \p msg through warn() if \p isWarning (an error under
+// --fatal-warnings, by lld's rule), else through error().
+static void warnOrError(bool isWarning, const Twine &msg) {
+  if (isWarning)
+    warn(msg);
+  else
+    error(msg);
+}
+
 // Reports an unresolved symbol in lld/ELF's form (reportUndefinedSymbol,
 // lld/ELF/Relocations.cpp:550-634): \p msg, then up to three ">>> referenced
 // by" lines and the number of further references: the entry point, the
-// bitcode inputs \p refs, then the CIL object locations \p objectRefs.
+// bitcode inputs \p refs, then the CIL object locations \p objectRefs. With
+// \p isWarning the same lines are a warning.
 void SymbolTable::reportUnresolved(std::string msg, ArrayRef<Reference> refs,
                                    bool isEntry,
-                                   ArrayRef<std::string> objectRefs) {
+                                   ArrayRef<std::string> objectRefs,
+                                   bool isWarning) {
   SmallVector<std::string, 0> locs;
   if (isEntry)
     locs.push_back("the entry point");
@@ -534,7 +545,7 @@ void SymbolTable::reportUnresolved(std::string msg, ArrayRef<Reference> refs,
   if (maxUndefReferences < locs.size())
     msg += "\n>>> referenced " +
            std::to_string(locs.size() - maxUndefReferences) + " more times";
-  error(msg);
+  warnOrError(isWarning, msg);
 }
 
 // The names of lld/MSIL/CLibraryNames.def: llvm-libc's public function names
@@ -630,11 +641,12 @@ ArrayRef<SymbolTable::Reference> SymbolTable::getReferences(const Symbol *sym) {
 }
 
 void SymbolTable::reportUnresolved(std::string msg, const Symbol *sym,
-                                   bool liveOnly) {
+                                   bool liveOnly, bool isWarning) {
   ArrayRef<Reference> refs = getReferences(sym);
   reportUnresolved(std::move(msg), refs, /*isEntry=*/false,
                    getObjectReferences(sym, liveOnly,
-                                       /*includeLTO=*/refs.empty()));
+                                       /*includeLTO=*/refs.empty()),
+                   isWarning);
 }
 
 void SymbolTable::reportUndefined(const Symbol *sym, bool liveOnly) {
@@ -667,14 +679,16 @@ void SymbolTable::reportSetjmpFamily(StringRef name, bool liveOnly) {
     error(getSetjmpFamilyText(name, file));
 }
 
-void SymbolTable::reportReference(std::string msg, StringRef name) {
+void SymbolTable::reportReference(std::string msg, StringRef name,
+                                  bool isWarning) {
   Symbol *sym = find(name);
   ArrayRef<Reference> refs = sym ? getReferences(sym) : ArrayRef<Reference>();
   if (refs.empty()) {
-    error(msg + "\n>>> referenced by ld-temp.o");
+    warnOrError(isWarning, msg + "\n>>> referenced by ld-temp.o");
     return;
   }
-  reportUnresolved(std::move(msg), refs, /*isEntry=*/false);
+  reportUnresolved(std::move(msg), refs, /*isEntry=*/false, /*objectRefs=*/{},
+                   isWarning);
 }
 
 std::string SymbolTable::getReferencingFile(StringRef name) {

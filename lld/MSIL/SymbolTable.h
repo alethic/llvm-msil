@@ -285,7 +285,10 @@ public:
   // if no bitcode input referred to it); an internal setjmp wrapper
   // '__msil_sjlj_invoke.<n>' is listed as its callers in the same object
   // (the wrapper only if it has none; plan 5.9.14 and 5.10.14 as built).
-  void reportUnresolved(std::string msg, const Symbol *sym, bool liveOnly);
+  // With \p isWarning it prints the same lines as a warning (warn(), which
+  // --fatal-warnings makes an error).
+  void reportUnresolved(std::string msg, const Symbol *sym, bool liveOnly,
+                        bool isWarning = false);
 
   // reportUnresolved() with plan 5.9.14's first line for the undefined
   // symbol \p sym: "relocation refers to a symbol in a discarded section:
@@ -312,8 +315,9 @@ public:
   // <file>:(<definition>)" lines for the inputs whose symbol tables refer to
   // it, or ">>> referenced by ld-temp.o" for a name that only the merged
   // module refers to (a library function the optimizer introduced; plan
-  // 5.9.6, 5.10.14).
-  void reportReference(std::string msg, StringRef name);
+  // 5.9.6, 5.10.14). With \p isWarning it prints the same lines as a warning
+  // (warn(), which --fatal-warnings makes an error).
+  void reportReference(std::string msg, StringRef name, bool isWarning = false);
 
   // The first input whose symbol table refers to \p name, or "ld-temp.o" (as
   // reportReference() names them).
@@ -362,7 +366,8 @@ private:
   ArrayRef<Reference> getReferences(const Symbol *sym);
 
   void reportUnresolved(std::string msg, ArrayRef<Reference> refs, bool isEntry,
-                        ArrayRef<std::string> objectRefs = {});
+                        ArrayRef<std::string> objectRefs = {},
+                        bool isWarning = false);
 
   // Late binding of one symbol of CIL objects (plan 5.9.6 step 2).
   void bindObjectSymbol(Symbol &sym);

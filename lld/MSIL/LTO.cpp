@@ -38,6 +38,7 @@
 #include "Exports.h"
 #include "InputFiles.h"
 #include "ManagedCalls.h"
+#include "NativeFunctionPointers.h"
 #include "NativeLibraries.h"
 #include "ReferenceSet.h"
 #include "SymbolTable.h"
@@ -1102,6 +1103,13 @@ static void annotateImports(const Module &m, ImportAnnotation &out,
         f.getFnAttribute("msil-import-name").getValueAsString();
     if (!module.empty()) {
       StringRef entry = importName.empty() ? StringRef(name) : importName;
+      // FX-4's warning (NativeFunctionPointers.h), from which an explicit
+      // import is not exempt; it binds as before.
+      if (isUsed && (isNativeFunctionPointerSource(name) ||
+                     isNativeFunctionPointerSource(importName)))
+        symtab->reportReference(
+            getNativeFunctionPointerWarningText(name, module), name,
+            /*isWarning=*/true);
       if (isUsed && isVariadic(f) && hasLiveAddressUse(f, &dropped))
         symtab->reportReference(getVariadicAddressText(name, module), name);
       else if (isUsed)
@@ -1167,6 +1175,14 @@ static void annotateImports(const Module &m, ImportAnnotation &out,
           name);
       continue;
     }
+    // Until M28, C calls a native function pointer that GetProcAddress, dlsym
+    // or dlvsym returns with a managed calli, which skips the transition to
+    // native code: FX-4's warning (NativeFunctionPointers.h). The declaration
+    // binds as before.
+    if (isListed(isNativeFunctionPointerSource))
+      symtab->reportReference(
+          getNativeFunctionPointerWarningText(name, e->Module), name,
+          /*isWarning=*/true);
     // Native code cannot call a managed function yet (plan 5.10.10,
     // 5.15.11): the functions of the callback list are errors, whether or not
     // the call passes a function.

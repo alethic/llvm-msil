@@ -16,6 +16,7 @@
 #include "Config.h"
 #include "InputChunks.h"
 #include "InputFiles.h"
+#include "NativeFunctionPointers.h"
 #include "NativeLibraries.h"
 #include "Relocations.h"
 #include "SymbolTable.h"
@@ -113,6 +114,14 @@ void CallBinder::checkNativeReferences() {
     auto isListed = [&](function_ref<bool(StringRef)> isInList) {
       return isInList(name) || isInList(lookupName) || isInList(e.Entry);
     };
+    // Until M28, C calls a native function pointer that GetProcAddress, dlsym
+    // or dlvsym returns with a managed calli, which skips the transition to
+    // native code: FX-4's warning (NativeFunctionPointers.h), for explicit
+    // imports too and besides the checks below. The binding does not change.
+    if (isListed(isNativeFunctionPointerSource))
+      symtab->reportUnresolved(
+          getNativeFunctionPointerWarningText(name, e.Module), sym,
+          /*liveOnly=*/true, /*isWarning=*/true);
 
     // The call sides: an expanded call (VARARG: its fixed arguments and a
     // va_list), a fixed-arity call of a native on the triple's list or of an

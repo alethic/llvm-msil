@@ -1,6 +1,6 @@
 # MSIL backend: status of Phase 2
 
-State after the step FX-5 (2026-12-21, branch `msil`, with upstream llvm-project main at
+State after the step FX-4 (2026-12-24, branch `msil`, with upstream llvm-project main at
 `1838cefa99c0` merged): Phase 2 (milestones M12-M23) is complete, and of Phase 3's milestones
 M24-M35, M24 laid the foundations of Phase 3, M25 built the helper archive
 `clang_rt.builtins`, compiler-rt's builtins as CIL objects for each MSIL triple, and M26 made
@@ -171,7 +171,11 @@ arguments of such a `scanf`-family call (an error), report its `L` checks in sys
 too and check the calls of glibc's `_FORTIFY_SOURCE` wrappers without a format attribute (its
 overloads for clang from glibc 2.40, its `__printf_chk` and `__fprintf_chk` before) as the C
 library's own; it also ended the false `%L` reports on x86_64 MinGW, whose C runtimes read
-`%L` as an 8-byte `double` (the same section).
+`%L` as an 8-byte `double` (the same section). FX-4 made `msil-ld` warn, until M28, through CIL
+objects, LTO and `--lto-emit-asm` on every host triple, when a program's own code calls or takes
+the address of `GetProcAddress`, `dlsym` or `dlvsym`, whose results C calls with a managed
+`calli` that skips the transition into native code; a warned program links and runs as before
+(the same section).
 How to build and use it is in [GettingStarted.md](GettingStarted.md); the decisions
 referred to as D1-D38 are in section 3 of [ImplementationPlan.md](ImplementationPlan.md), and
 its section 12 records every later amendment.
@@ -738,6 +742,10 @@ How to link against native libraries, with examples, is in GettingStarted.md sec
   variable was `importing native data symbol '<name>' (<module>) is not supported yet`. A
   function that the program declares and calls but that the library defines as data stays
   `'<name>' in <module> is data, but <file> calls it as a function`.
+  On the Windows triples, while the helper binds `LoadLibraryW` and `GetProcAddress` natively, a
+  program that also calls one of them itself, through an import library that spells the module
+  another way (`KERNEL32.dll`), gets two `<Module>` P/Invokes of one name and signature (item 12 of
+  'Silent states with the user's OK' below).
 - **Default libraries (Q14, plan 5.10.4).** The driver's default libraries now bind: `-lc -lm`
   on the Linux triples (from a `--sysroot`, such as the E7 sysroot of GettingStarted.md section
   7), `-lucrt -lkernel32 -loldnames --ucrtbase-imports` on windows-msvc (from `LIB` or the
@@ -5773,10 +5781,11 @@ GettingStarted.md section 3, ".NET references in C", has a complete program.
      until FX-3 or a native-width `long double` is in; (7) to (10), and what FX-6 cannot see
      (addresses passed as `void *`, `va_list`s, structures that native code fills, and for (4) files
      that only use a structure's size), until the result of the prototype of a native-width
-     `long double`, when the orchestrator brings back to the user what is left; (10) also gets
-     FX-4's warning once FX-4 is in. Each lasts at the latest until 2027-01-16, when the
-     orchestrator stops and asks the user about whatever is still open (plan section 12's row
-     'Silent states with the user's OK: the end moved to 2027-01-16', 2026-12-14).
+     `long double`, when the orchestrator brings back to the user what is left; since FX-4, (10)
+     also gets FX-4's warning at the program's own call of `dlsym`. Each lasts at the latest
+     until 2027-01-16, when the orchestrator stops and asks the user about whatever is still
+     open (plan section 12's row 'Silent states with the user's OK: the end moved to 2027-01-16',
+     2026-12-14).
   9. `qfcvt`'s shared buffer, silent with the user's OK (the user's answer "A" to Claude's question
      on `qfcvt`, 2026-12-22, which Claude reads as option (a); plan section 12's row 'Silent states
      with the user's OK (`qfcvt`'s buffer)'). Where the helper archive has it (the Linux triples and
@@ -5804,6 +5813,45 @@ GettingStarted.md section 3, ".NET references in C", has a complete program.
       it leaves, from native glibc and on musl and MinGW, for the user's OK. Until FX-6 they stay
       silent, at the latest until 2027-01-16, when the orchestrator stops and asks the user (plan
       section 12's row 'Silent states with the user's OK: the end moved to 2027-01-16', 2026-12-14).
+  11. What FX-4's warning cannot see, silent with the user's OK until M28 (the user's answer "C"
+      to Claude's question on calls through native function pointers, chat, 2026-11-23 00:27 CST;
+      plan section 12's row 'Silent states with the user's OK (calls through native function
+      pointers)'). A call through a native function pointer that C gets in any other way than its
+      own call of `GetProcAddress`, `dlsym` or `dlvsym` is the managed `calli` of section 3's row
+      "Native functions called from C through pointers", which skips the transition into native
+      code, with no warning: (1) a pointer from another native function (a library's own lookup
+      function, such as `wglGetProcAddress`, `eglGetProcAddress` or `vkGetInstanceProcAddr`), from
+      a structure or a variable that native code fills, from a library built by this toolchain
+      (whose own link warns when its code calls one of the three), or from a .NET member through a
+      managed call (`NativeLibrary.GetExport`, `NativeLibrary.TryGetExport` or
+      `Marshal.GetFunctionPointerForDelegate`); (2) `clang -S` and llc text that declares one of
+      the three with `import_module` and is built with ilasm, which no linker sees. The question
+      said 'Picking (b) or (c) also OKs, until M28, what the check misses (Claude's reading):
+      pointers from native libraries or .NET's `NativeLibrary.GetExport`, and `clang -S` programs
+      built with ilasm.'; the scope listed here is Claude's reading of that sentence, shown to the
+      user with that row. Until FX-4's commit the usual case, a pointer from the program's own
+      call of one of the three, was silent too, with the user's OK (the answer "a" to Claude's
+      question whether FX-4 still earns its step, 2026-12-21, which Claude reads as the pick of
+      '(a) Keep FX-4'; plan section 12's row 'FX-4 kept, with the user's OK for the silence until
+      its commit'); since FX-4 it gets the warning ("Calls through native function pointers: the
+      temporary warning (FX-4)" below).
+  12. Two `<Module>` P/Invokes with one name and signature, silent with the user's OK until FX-6's
+      commit, at the latest 2027-01-16 (the user's answer "A" to Claude's question on the duplicate
+      P/Invokes, chat, 2026-12-24 05:50 CST, which Claude reads as the pick of '(a) Fix in FX-6';
+      plan section 12's row 'FX-6 gains the fix of the duplicate helper P/Invokes'). On the Windows
+      triples, when a link's references do not define `NativeLibrary`, the data-import helper (plan
+      5.10.12) P/Invokes `LoadLibraryW` and `GetProcAddress` of `kernel32.dll`. A program that
+      imports native data and also calls `LoadLibraryW` or `GetProcAddress` itself, bound through an
+      import library that spells the module another way (`KERNEL32.dll` in the Windows SDK's and
+      mingw-w64's import libraries, or an `api-ms-win-*` module), gets a second MethodDef of the
+      same name and signature for its own binding, through CIL objects and LTO with an image,
+      because `SymbolBinder::getPInvokeStub` keys its stubs on the module and the entry as well;
+      `--lto-emit-asm` text has one. ECMA-335 II.22.26 forbids this (PEVerify /md: VLDTR_E_MD_DUP);
+      .NET 10 and .NET Framework 4.8 run such an image. `msil-ld` prints nothing for `LoadLibraryW`,
+      and for `GetProcAddress` only FX-4's warning, which is about something else. The ELF triples'
+      helper binds `dlopen` and `dlsym` as the link's libraries define them, so they have no such
+      duplicate. Pre-existing since M26, whose stub key added the module and the entry (M20 wrote
+      the helper's `kernel32.dll`); found by FX-4's second review and its leftover audit.
 
   MC-1's C-string conversions S1-S3 are silent with the user's OK until R-a2 (the workarounds
   below). A loud rule came with the six: the jumps past a reference's declaration are refused
@@ -5833,6 +5881,15 @@ GettingStarted.md section 3, ".NET references in C", has a complete program.
     names, so new code writes them with the star too; a value type's `.ctor` result already takes
     `intptr_t` and moves with the rest (the boxed exception is Claude's reading: plan 5.21.9 RM10
     and section 12's row '`*` is a real pointer into C memory').
+  - **FX-4's warning for calls through native function pointers** (plan section 12's row 'Calls
+    through native function pointers until M28'): since FX-4 `msil-ld` warns when a program's own
+    live code calls or takes the address of `GetProcAddress`, `dlsym` or `dlvsym`, a recorded
+    temporary diagnostic, not a fix: a call through the pointer that one of them returns stays the
+    managed `calli` that skips the transition into native code, and a warned program links and
+    runs as before ("Calls through native function pointers: the temporary warning (FX-4)"
+    below). The right answer: M28's dispatch (plan 5.15.3, 'The dispatch'), which calls a pointer
+    that the assembly's table of its own functions does not hold with `calli unmanaged cdecl`,
+    with the transition. M28 removes the warning (plan section 12's M28 row for FX-4).
 - **The portable triple.** `msil64-unknown-dotnet` takes the same rules, the attribute and the
   header (plan section 12's row 'Contract rows', 2026-11-21: a reference is Direct there, and the
   refusals stay loud as on the host triples). Until P-2 its links pass no references, so a portable
@@ -5923,10 +5980,10 @@ and before the cleanup round's milestones (the user's answer "B" to Claude's que
 `long double` is tried, and then come the exception-model plan, FX-4 and EH-0, one at a time
 (the user's answer "(a) Park FX-3, go on" to Claude's question on FX-3, 2026-11-25; plan section
 12's row 'Run order after FX-1, and FX-3 parked'; FX-4 before FX-3 is Claude's run order). FX-2,
-FX-1 and FX-5 follow the Phase 3 protocol outside Phase 3's numbering and exit gate, as MC-1
-and R-a do: their tests run in every post-commit run and in M35's gate legs, and add no exit
-criterion, matrix row or exit-corpus program. Each step adds its subsection here when it
-commits, in the order of the commits.
+FX-1, FX-5 and FX-4 follow the Phase 3 protocol outside Phase 3's numbering and exit gate, as
+MC-1 and R-a do: their tests run in every post-commit run and in M35's gate legs (FX-4's until
+M28 removes it with the warning), and add no exit criterion, matrix row or exit-corpus program.
+Each step adds its subsection here when it commits, in the order of the commits.
 
 #### FX-2: `memset` with a run-time length, a guarded loop in 2 GiB blocks
 
@@ -6598,12 +6655,209 @@ Tests in the tree after FX-5: `msil/test/M3` 91 (one more in `05-variadics`, whi
 `msil/test/Programs` 248, `msil/test/harness` 160, `CLITests` with 499 tests in 23 suites and
 `MSILTests` with 136 tests in 12 suites.
 
+#### Calls through native function pointers: the temporary warning (FX-4)
+
+FX-4 (plan section 6, FX-4) makes `msil-ld` warn, until M28, when a program's own code calls
+`GetProcAddress`, `dlsym` or `dlvsym`. Each returns the address of a native function that it
+looks up at run time, and C calls such a pointer with a managed `calli`, Phase 2's form of every
+indirect call (section 2, "C and LLVM IR"), which enters the native code with no transition from
+managed code (plan section 12's row 'Known limitation until M28 (Claude's record; it decides
+nothing for the user)'; section 3's row "Native functions called from C through pointers" says
+what that does to a program). FX-4 carries out the user's answer "C" to Claude's question on
+calls through native function pointers (NFP, 2026-11-23 00:27 CST), whose option (c) read 'A
+temporary warning (the same sketch and way out)'. The design is Claude's (plan section 12's row
+'Calls through native function pointers until M28'), shown to the user with FX-4's text, which
+the user approved as shown ("(a) Apply as shown", 2026-11-23); the user kept the step with the
+answer "a" to Claude's question whether FX-4 still earns its step (2026-12-21), which Claude reads
+as the pick of '(a) Keep FX-4' (plan section 12's row 'FX-4 kept, with the user's OK for the
+silence until its commit'). The warning changes no binding, stub or byte of the output: a warned
+program links and runs as before.
+
+FX-4.0's probe `gpa.c` declares the two functions that it calls (no system header) and is
+compiled with `clang -c -O2 --target=x86_64-pc-windows-msvc-msil`:
+
+```c
+typedef void *HMODULE;
+typedef long long (*FARPROC)(void);
+typedef unsigned long (*GetTickCountFn)(void);
+
+HMODULE GetModuleHandleA(const char *ModuleName);
+FARPROC GetProcAddress(HMODULE Module, const char *ProcName);
+
+int main(void) {
+  GetTickCountFn Tick = (GetTickCountFn)GetProcAddress(
+      GetModuleHandleA("kernel32.dll"), "GetTickCount");
+  if (!Tick)
+    return 1;
+  return Tick() == 0 ? 2 : 0;
+}
+```
+
+Linked by the driver (`clang --target=x86_64-pc-windows-msvc-msil gpa.o -o gpa.exe`), it prints
+T-FX4-1 once and exits 0:
+
+```text
+msil-ld: warning: native function 'GetProcAddress' (KERNEL32.dll) returns native function pointers; a call through one skips the transition to native code, which is not supported for MSIL yet; declare the function it looks up and call it directly
+>>> referenced by gpa.o:(main)
+```
+
+Its twin `dls.c` calls `dlsym(dlopen((void *)0, 2), "abs")` (2 is `RTLD_NOW`) and is compiled
+and linked for `x86_64-unknown-linux-gnu-msil` with a sysroot of Linux libraries; its link
+prints the same text for `'dlsym' (libc.so.6)`. Both images are byte for byte those that HEAD's
+build linked from the same objects before FX-4 (1,536 bytes each; FX-4.0's comparison, which
+FX-4's gate repeats), and the listing of `gpa.exe` shows `GetModuleHandleA` and
+`GetProcAddress` as P/Invokes of `KERNEL32.dll` and the call through the pointer as
+`calli int32()`.
+
+- **What is checked, and where (plan section 12's rows for FX-4, as built).**
+  `isNativeFunctionPointerSource`, in the new `lld/MSIL/NativeFunctionPointers.cpp`, holds the
+  sorted table of the three names (`dlvsym` is glibc's versioned `dlsym`; including it is
+  Claude's design), and `getNativeFunctionPointerWarningText` builds T-FX4-1. Two hooks call
+  them among the checks that `msil-ld` already makes of natively bound functions (the callback
+  list's among them), and match a function as the callback list does, by the name of the symbol,
+  its import name or the native entry that it binds to, but without the list's exemption of
+  explicit imports: in a link that writes an image (CIL objects and archive members, and bitcode
+  through LTO, whose result `msil-ld` binds after LTO), `CallBinder::checkNativeReferences` warns
+  for each natively bound function with live references, before and besides that function's
+  other checks; for `--lto-emit-asm` text, `annotateImports` warns for a used declaration that
+  binds natively, in its explicit-import branch when the symbol's name or its import name is
+  listed, and in its lookup branch after the data check.
+  Only one of the two runs in a link (`--lto-emit-asm` takes no CIL objects), so a program gets
+  one warning per symbol and link, with up to three `>>> referenced by <file>:(<function>)`
+  lines and then `>>> referenced <n> more times`: the lines of the undefined-symbol report's
+  error path (plan 5.10.10), which `SymbolTable::reportUnresolved` and
+  `SymbolTable::reportReference` now print through lld's `warn()` when their new parameter
+  `isWarning` is set, while every existing caller keeps its error. With bitcode inputs (LTO with
+  an image, `--lto-emit-asm`, or an object beside a bitcode file), the lines are still those of
+  the undefined-symbol report: they name each function or variable of a bitcode file whose code or
+  initializer refers to the symbol before LTO, also one that LTO then removes, and come before the
+  CIL objects' lines, which name only live methods and data (those that `--gc-sections` keeps);
+  the warning itself needs a live reference, one that the output keeps. An archive member is named
+  `<archive>(<member>):(<function>)`. `<name>` is the symbol that the code references (an
+  `import_name` declaration's C name, never its entry) and `<module>` the module that it binds
+  to: an explicit import's own module as written (`kernel32.dll`), else the module that the
+  binding found (`KERNEL32.dll` from the Windows SDK's `kernel32.lib`, `libc.so.6` from glibc,
+  `libc.so` from musl). T-FX4-1 carries no phase or milestone number (plan 5.15.1 rule 2).
+- **What warns, and what does not.** On every host triple, through CIL objects, LTO with an
+  image and `--lto-emit-asm`: calls and address-only references (the function's address stored
+  in a table), `dllimport` declarations as `<windows.h>` writes them, `import_name` declarations
+  (`my_lookup` bound to `dlsym` is named `my_lookup`), explicit imports (`import_module` with or
+  without `import_name`), a name that an `oldnames.lib`-style weak alias resolves to one of the
+  three (matched by its native entry), and archive members. A `-shared` library's own code warns
+  at the library's own link, through CIL objects and LTO with an image (`--lto-emit-asm` cannot
+  write a `-shared` library); a program linked against it that calls none of the three itself does
+  not warn. No warning: code that the link drops (a function that nothing calls, which an object
+  link's `--gc-sections` (the default) and LTO remove; with `--no-gc-sections` an object link
+  keeps it, and its call warns), a declaration that nothing references, a program's own definition
+  of one of the names, the data-import helper's own `LoadLibraryW` and `GetProcAddress` (Windows)
+  or `dlopen` and `dlsym` (Linux) P/Invokes, which no input references (plan 5.10.12; a program
+  that imports native data and also calls `dlsym` itself warns once, for its own call), and
+  `msil64-unknown-dotnet`, where nothing binds natively (a `dlsym` call there keeps its
+  undefined-symbol error). The warning follows what the output keeps ("What is checked, and where"
+  above): LTO keeps a function that nothing calls only at `--lto-O0` and only from bitcode without
+  a module summary (as `llvm-as` writes it; clang's `-flto` writes one), and its call then warns
+  where the output holds it, in `--lto-emit-asm` text and in an image linked with
+  `--no-gc-sections` (Claude's probe, 2026-12-24).
+- **The way out.** Declare the function that the program looks up and call it directly, so that
+  `msil-ld` binds it as a P/Invoke, which makes the transition: a `main` that declares
+  `unsigned long GetTickCount(void);` and calls it links with no warning on
+  `x86_64-pc-windows-msvc-msil`, `GetTickCount` a P/Invoke of `KERNEL32.dll` (Claude's probe,
+  2026-12-23). For a function of another native library, link that library or declare the
+  function with `import_module` (and `import_name`). A library that the program loads by path at
+  run time, or a function that it names only at run time (plug-ins, Lua's `package.loadlib`), has
+  no way out before M28: the warning stays, the program links and runs, and a short call through
+  the pointer works (section 3). No switch silences the warning; `--fatal-warnings` (clang:
+  `-Wl,--fatal-warnings`) makes it an error, by lld's rule: the same lines with
+  `msil-ld: error:`, a failed link and no output. Under `--lto-emit-asm` T-FX4-1 comes from the
+  import analysis that runs before code generation, which an error skips (plan 5.9.6), so there,
+  as an error, it also stops the link before code generation, whose own errors are then not
+  printed: a prototype-less `dlsym` whose address alone is used gives T-FX4-1 alone, as an error,
+  where before FX-4 the same link printed code generation's
+  `the signature of prototype-less function 'dlsym' (libc.so.6) cannot be derived: ...` (which,
+  without `--fatal-warnings`, still follows the warning). The analysis's own errors (such as a
+  native variadic function's address, a function of the callback list or a native `long double`)
+  still print beside it, and a link that writes an image prints the function's own error beside it
+  too (Claude's probe, 2026-12-24).
+- **The tree's Lua** warns at every link: `loadlib.c`, which implements `package.loadlib` and the
+  C searchers of `require`, calls `GetProcAddress` on the Windows triples (Lua's `LUA_DL_DLL`)
+  and `dlsym` on the Linux triples (`LUA_USE_DLOPEN`), and `luaL_openlibs` keeps it live, so each
+  link of the tree's Lua tests (`lua-embed.test` and `lua-suite.test` in `msil/test/Programs/lua`,
+  and `msil/test/Programs/det/lua.test`) prints T-FX4-1 for that function. The tests stay as they
+  are; FX-4's gate runs them and checks the warning in the links of `lua-embed.test` on
+  `x86_64-pc-windows-msvc-msil` (`GetProcAddress`) and `x86_64-unknown-linux-gnu-msil`
+  (`dlsym`).
+- **What the check cannot see**, silent with the user's OK until M28 (item 11 of 'Silent states
+  with the user's OK' above): a native function pointer that C gets in any other way than its own
+  call of one of the three, from another native function (`wglGetProcAddress`,
+  `eglGetProcAddress`, `vkGetInstanceProcAddr`), from a structure or a variable that native code
+  fills, from a library built by this toolchain (whose own link warns when its code calls one of
+  the three) or from a .NET member through a managed call (`NativeLibrary.GetExport`,
+  `NativeLibrary.TryGetExport`, `Marshal.GetFunctionPointerForDelegate`); and `clang -S` or llc
+  text that declares one of the three with `import_module` and is built with ilasm, which no
+  linker sees.
+- **Its end.** The warning is a recorded temporary diagnostic ('Recorded temporary workarounds'
+  above). M28's dispatch (plan 5.15.3, 'The dispatch') looks every indirect call up in the
+  assembly's table of its own C functions and calls a pointer that the table does not hold with
+  `calli unmanaged cdecl`, with the transition; M28 removes the check (the two files, their line
+  in `lld/MSIL/CMakeLists.txt` and the two hooks) and its test, and keeps the warning form of the
+  reference report, which M28's signal warning uses (plan section 12's M28 row for FX-4).
+- **Tests.** `lld/test/MSIL/native-fnptr-warning.test` (from the specification; a split-file
+  test with inputs of its own: a `kernel32.def` built as `llvm-lib` and `llvm-dlltool` import
+  libraries for x64 and ARM64, a `libc.so.6` stand-in with glibc's symbol versions and a musl
+  `libc.so`, each for `EM_X86_64` and `EM_AARCH64`, a second `libc.so.6` stand-in for `EM_X86_64`,
+  unversioned, that also defines `qsort` and `strtold`, a weak alias in an archive and a native
+  data import) checks the cases listed in "What warns, and what does not" above, pinning T-FX4-1
+  whole, as a warning and, under `--fatal-warnings`, as an error, with its `>>> referenced by`
+  lines. Each case but `msil64-unknown-dotnet`'s runs on one of the two x86_64 execution triples,
+  those of `GetProcAddress` on `x86_64-pc-windows-msvc-msil` and those of `dlsym` and `dlvsym` on
+  `x86_64-unknown-linux-gnu-msil`, through CIL objects, LTO with an image and `--lto-emit-asm`,
+  except `dlvsym`, the `-shared` library and the program linked against it, which are checked
+  through an object; the six other host triples run the plain `GetProcAddress` or `dlsym` call
+  through objects, each image's machine checked. Two inputs that call `dlsym` (also an object
+  beside a bitcode file) give two lines, each checked once, in either order; four give three
+  lines, pinned in load order (`quad.o:(main)`, `f2.o:(f2)` and `f3.o:(f3)`, or the `.bc` names),
+  then `>>> referenced 1 more times`. Further cases: an input whose `main` and a function that
+  nothing calls both call `dlsym` (through an object one line, `main`'s, and both with
+  `--no-gc-sections`; through LTO both functions, as in the undefined-symbol report); `dlsym` and
+  `dlvsym` called in one function (two warnings, `dlsym`'s first); two symbols on one native
+  entry, `my_lookup` (`import_name("dlsym")`) and then `dlsym`, called in one function (two
+  warnings, `my_lookup`'s first, each with its one line; the listing and the text have a P/Invoke
+  for each, with the entry `dlsym`); a declaration whose C name alone is listed (`dlsym` with
+  `import_name("dlopen")`, also as an explicit import); and, with no warning, two bodies that
+  nothing calls, which `--lto-O0` keeps but no output holds: a header-style inline copy
+  (`linkonce_odr` in a COMDAT) that calls `GetProcAddress` (also through an explicit import) and
+  an `available_externally` body that calls `dlsym`. Where another check of the function fails
+  too, each link fails and prints T-FX4-1 (as a warning, or under `--fatal-warnings` as an error)
+  with its line, an empty line, then that check's error with its own line, through CIL objects,
+  LTO with an image and `--lto-emit-asm` alike, for: a prototype-less `dlsym` whose address alone
+  is used (`the signature of prototype-less function 'dlsym' cannot be derived: ...`); a variadic
+  `dlsym` whose address alone is used (the address of a native variadic function), from
+  `libc.so.6` and as an explicit import, `import_module("libc.so.6")`, with no library; a variadic
+  `dlsym` that is called (neither a `va_list` variant nor an entry in the fixed-arity list); and
+  `dlsym` declared with `import_name("qsort")` (a function of the callback list) or
+  `import_name("strtold")` (a native `long double`), linked with the second stand-in. Under
+  `--lto-emit-asm` the prototype-less `dlsym`'s error is code generation's, with the module,
+  `(libc.so.6)`, and no `>>>` line, and under `--fatal-warnings --lto-emit-asm` T-FX4-1 is that
+  link's only error, since the link stops before code generation; the other cases print their
+  errors there too. Every warned link that writes its output shows the usual P/Invoke and, where
+  the program calls through the pointer, `calli int32()` in its listing (or text); every
+  `--fatal-warnings` link fails and writes nothing (the test's `fatal` folder stays empty); and
+  every `msil-ld` link checks that it prints nothing beyond its pinned lines (no crash banner and
+  no other `error:`, `warning:` or `>>>` line) or, in the quiet cases, nothing at all (`count 0`).
+  It also passes with `--param RUN_LLD_MAIN_TWICE=1` (FX-4 keeps no state across links). No other
+  test in `lld/test/MSIL` reaches T-FX4-1. FX-4 adds no unit test.
+
+Tests in the tree after FX-4: `lld/test/MSIL` 147 (new: `native-fnptr-warning.test`), and,
+unchanged, `llvm/test/CodeGen/MSIL` 186, `clang/test/CodeGen/MSIL` 48, `msil/test/M3` 91,
+`msil/test/Portable` 48, `msil/test/Programs` 248, `msil/test/harness` 160, `CLITests` with 499
+tests in 23 suites and `MSILTests` with 136 tests in 12 suites.
+
 ## 3. What Phase 2 does not do
 
 Phase 2 is the linker phase; most of what it leaves out is Phase 3's (plan section 7, P3-A and
 P3-B). The middle column says what a program meets today, the last one where it is planned:
 plan section 6 splits Phase 3 into the milestones M24-M35, and the rows that M24, M25, M26,
-M27, MC-1, R-a and FX-5 changed name theirs. The rows describe the host triples; what the
+M27, MC-1, R-a, FX-5 and FX-4 changed name theirs. The rows describe the host triples; what the
 portable triple `msil64-unknown-dotnet` leaves out, and until which step, is the table "What
 stays loud on msil64" in section 2, "The portable target msil64-unknown-dotnet (P-1a)", and
 the last rows below. The link-semantics matrix pins the Phase 2 diagnostic of each P3 row whose
@@ -6629,7 +6883,7 @@ milestone has not come (section 1).
 | A section that MSIL cannot lay out: a destructor table (`.fini_array*`, `.CRT$XT*`), `.ctors`/`.dtors`, `.preinit_array*` (Linux triples), another `.CRT$X*` section (`.CRT$XI*`, `.CRT$XL*`, `.CRT$XP*`, ...), thread-local data (`.tdata`, `.tbss`); a constructor-table entry that is not a function address; `__start_`/`__stop_` on the Windows triples | error: `global destructors are not supported yet: <s> in <file>`, `section '<name>' in <file> is not supported` (`.preinit_array` too, which ld.so runs before every `.init_array` entry; `--gc-sections` keeps such segments for the report), `thread-local storage is not supported yet: <s> in <file>`, `constructor table entry at <section>+<off> in <file> is not a function address` (in `-S` and llc text `<file>` is the source file; since M21 a null entry of a `.CRT$XC*` table on the Windows triples is skipped instead, as the MSVC CRT's `_initterm` skips it, while a null `.init_array` entry stays the error). Every other section on a variable (`__attribute__((section(...)))`, `__declspec(allocate(...))`) is laid out since M20, in `-S` and llc text as in `msil-ld`'s image, and constructors registered in `.init_array` or `.CRT$XC*` run (section 2). On the Windows triples `__start_X` stays undefined, as with link.exe and lld-link, and in `-S` text it is D26's external-variable error. In M12-M19 `-S` and llc rejected every section on a variable, `global variable @<name> in section "<section>" is not supported for MSIL yet (phase 2 CIL objects)`, and before M12 they dropped it silently, so such a constructor never ran. A section on a function is ignored, and clang's own sectioned globals (`llvm.metadata`) are not affected | destructor tables: phase 3 (Design.md 4.1); `.preinit_array` (its entries run before every `.init_array` entry): a later milestone; `__start_`/`__stop_` on Windows: never (native COFF links do not define them) |
 | Aliases other than those of section 2 (an offset into a function, a function-typed alias of a variable, an alias of an ifunc, a `thread_local` alias of a variable that is not thread-local) and ifuncs (from LLVM IR, and from C on `aarch64-pc-windows-msvc-msil` and `aarch64-w64-windows-gnu-msil`, where clang accepts `__attribute__((ifunc(...)))` because it supports ifuncs on Windows on AArch64; on the other MSIL triples clang ignores it with an `unknown attribute` warning) | error: `alias @<name> is not supported for MSIL`, `ifunc @<name> is not supported for MSIL`. A CIL object (M19) keeps every alias of a definition plus a constant offset (offset 0 for a function) as an alias symbol for `msil-ld`; any other alias there is `alias '<name>' must point to a definition plus a constant offset for MSIL` | ifuncs stay errors |
 | Function pointers passed to native code (callbacks) | function pointer values are managed; no Phase-1 import takes a callback. In a program that `msil-ld` links, a native function of the callback list (plan 5.10.14 and 5.15.11: 53 names since M24, `qsort`, `bsearch`, `signal`, `pthread_create`, `CreateThread`, `__cxa_atexit`, `FlsAlloc`, ...; section 2) is a link error, `native function '<name>' (<module>) takes a C function pointer; passing C functions to native code is not supported for MSIL yet` (in M15-M23 `...; passing functions to native code needs phase 3 thunks`). **Known gap:** a function address passed to any other native function (a native library's own callback API, a Win32 callback) is not diagnosed and fails at run time, until M28 (the user's decision of 2026-10-29) | M28: native-callable function pointers (P3-B; Design.md 4.5) |
-| Native functions called from C through pointers (`GetProcAddress`, `dlsym`) | a call through a function pointer is a managed `calli` (section 2, "C and LLVM IR"), also when the pointer is a native function's address that `GetProcAddress` or `dlsym` returned at run time, so such a call skips the transition into native code that a P/Invoke makes. A short call works (Claude's probe called `FlushProcessWriteBuffers` this way on the .NET Framework 4.8, .NET 8 and .NET 10, 2026-11-16); a long or blocking native function can stall other threads that need a garbage collection (Claude's understanding; untested), and native variadic functions (`printf`) and some structures passed or returned by value get wrong values (Claude's checks, compiled and not run, 2026-11-17 and 2026-11-22). Nothing reports it yet. **Known gap**, with the user's pick on calls through native function pointers ("C", 2026-11-23; plan section 12's rows for FX-4): the step FX-4, before the cleanup round, adds a temporary `msil-ld` warning for programs whose own code calls `GetProcAddress` or `dlsym` (and `dlvsym`, by Claude's design); until then this stays silent with the user's OK (the answer "a", 2026-12-21, to Claude's question whether FX-4 still earns its step), and what that warning cannot see (pointers that C gets in other ways, such as from other native functions or from .NET members like `NativeLibrary.GetExport`, and `clang -S` text built with ilasm; the scope is Claude's reading) stays silent until M28, with the user's OK | M28: native-callable function pointers, whose dispatch makes such a call `calli unmanaged cdecl` (Design.md 4.5); before it, FX-4's warning |
+| Native functions called from C through pointers (`GetProcAddress`, `dlsym`) | a call through a function pointer is a managed `calli` (section 2, "C and LLVM IR"), also when the pointer is a native function's address that `GetProcAddress` or `dlsym` returned at run time, so such a call skips the transition into native code that a P/Invoke makes. A short call works (Claude's probe called `FlushProcessWriteBuffers` this way on the .NET Framework 4.8, .NET 8 and .NET 10, 2026-11-16); a long or blocking native function can stall other threads that need a garbage collection (Claude's understanding; untested), and native variadic functions (`printf`) and some structures passed or returned by value get wrong values (Claude's checks, compiled and not run, 2026-11-17 and 2026-11-22). **Known gap**, with the user's pick on calls through native function pointers ("C", 2026-11-23; plan section 12's rows for FX-4): since FX-4 `msil-ld` warns with T-FX4-1, `native function '<name>' (<module>) returns native function pointers; a call through one skips the transition to native code, which is not supported for MSIL yet; declare the function it looks up and call it directly`, for the program's own live references to `GetProcAddress`, `dlsym` and `dlvsym` (calls and taken addresses, on every host triple; the third name is Claude's design), with up to three `>>> referenced by` lines; a warned program links and runs as before, and `-Wl,--fatal-warnings` makes the warning an error (section 2, "Calls through native function pointers: the temporary warning (FX-4)"). Until FX-4's commit these calls were silent with the user's OK (the answer "a", 2026-12-21, to Claude's question whether FX-4 still earns its step). What the warning cannot see (pointers that C gets in other ways, such as from other native functions or from .NET members like `NativeLibrary.GetExport`, and `clang -S` text built with ilasm; the scope is Claude's reading) stays silent until M28, with the user's OK (section 2, item 11 of 'Silent states with the user's OK') | M28: native-callable function pointers, whose dispatch makes such a call `calli unmanaged cdecl` (Design.md 4.5) and removes FX-4's warning; before it, FX-4's warning (done) |
 | Structs by value, `__int128`, vectors and `_Float16` in P/Invoke signatures | none of the standalone imports takes one; a natively bound function that does is `native function '<name>' (<module>) takes or returns a value that a P/Invoke cannot pass natively yet (phase 3)` | phase 3 |
 | Exports (`-shared`), assembly-to-assembly linking | done in M22 (section 2, "Libraries and assembly-to-assembly linking"), with the known limits listed there; in M14-M21 `msil-ld` reported `-shared is not supported yet`, and in M21 a .NET library that this toolchain built, given as an input, `<path>: linking .NET libraries built by this toolchain is not supported yet` | done (P2-C, M22), Design.md 2.3 |
 | BCL intrinsics (`BitOperations`, `Math`, `MathF`, `Vector128`, ...) | none: bit operations, `fabs` and `copysign` use inline expansions, math calls are P/Invokes (D16) | phase 3 codegen switches |
@@ -6662,10 +6916,13 @@ milestone has not come (section 1).
 - **Callbacks into the program from native code** that are not on the callback list (plan
   5.10.14 and 5.15.11) are not diagnosed (the "Function pointers passed to native code" row
   above); the user confirmed on 2026-10-29 that this stays so until M28.
-- **Calls from C through native function pointers** (a `GetProcAddress` or `dlsym` result called
-  from C) skip the transition into native code and are not diagnosed (the "Native functions called
-  from C through pointers" row above); the user picked a temporary warning for the usual case until
-  M28 ("C", 2026-11-23), which the step FX-4 adds, and OK'd what it cannot see until M28.
+- **Calls from C through native function pointers** (a `GetProcAddress`, `dlsym` or `dlvsym`
+  result called from C) skip the transition into native code until M28 (the "Native functions
+  called from C through pointers" row above). The user picked a temporary warning for the usual
+  case until M28 ("C", 2026-11-23): since FX-4, `msil-ld` warns with T-FX4-1 when the program's
+  own live code calls or takes the address of one of the three, and a warned program links and
+  runs as before; what the warning cannot see stays silent until M28, with the user's OK (section
+  2, item 11 of 'Silent states with the user's OK').
 - **The cost of c-testsuite.** Its 150 tests at two levels took about 18 minutes with 8 workers
   on the loaded development host while M23 was built, and 9, 18, 7 and 11 minutes in M23's four
   phase-gate runs, against the plan's estimate of 4 for the `ctest` leg.
@@ -7028,3 +7285,11 @@ was applied to [Design.md](Design.md) with FX-5's plan commit on 2026-11-26, wit
 approval of the exact text ("(a) Apply as shown", chat, 2026-11-26; plan section 12's row
 'Design.md edit (FX-5), as approved'); section 2, "The fix steps and the temporary warning
 after R-a (FX-1 to FX-4)", describes what FX-5 built.
+
+FX-4 proposes no Design.md item: Design.md 4.5 describes M28's end state, in which an indirect
+call through a pointer that the assembly's table of its own functions does not hold uses
+`calli unmanaged cdecl` and the address of a native function is its native entry point, and
+FX-4 leaves it as it is: its warning is a temporary diagnostic of `msil-ld` until M28 (plan
+section 12's row 'Calls through native function pointers until M28'), and it changes no output.
+Section 2, "The fix steps and the temporary warning after R-a (FX-1 to FX-4)", describes what
+FX-4 built.

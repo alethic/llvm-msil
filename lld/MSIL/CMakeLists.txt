@@ -13,6 +13,7 @@ add_lld_library(lldMSIL
   ManagedCalls.cpp
   MapFile.cpp
   MarkLive.cpp
+  NativeFunctionPointers.cpp
   NativeLibraries.cpp
   OutputSegment.cpp
   ReferenceSet.cpp

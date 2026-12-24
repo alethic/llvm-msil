@@ -1,0 +1,1610 @@
+## The temporary warning for calls through native function pointers
+## (ImplementationPlan.md section 6, FX-4: its text T-FX4-1, with the '>>>
+## referenced by' lines of 5.10.10's error path; the bindings of 5.9.6,
+## 5.10.7 and 5.10.12). GetProcAddress, dlsym and dlvsym return the address
+## of a native function that they look up at run time, and C calls such a
+## pointer with a managed calli, which enters the native code with no
+## transition from managed code. Until M28, whose dispatch (5.15.3) retires
+## the warning and this test, every live call or address reference of the
+## link's inputs that msil-ld binds natively to one of the three (by its
+## symbol name, its import name or its native entry; explicit imports
+## included) prints, once per symbol and link,
+##   msil-ld: warning: native function '<name>' (<module>) returns native function pointers; a call through one skips the transition to native code, which is not supported for MSIL yet; declare the function it looks up and call it directly
+## where <name> is the symbol that the code references (the C name of an
+## import_name declaration, never its entry) and <module> the module that it
+## binds to (an explicit import's own module), then up to three '>>>
+## referenced by' lines and '>>> referenced <n> more times'. The link exits
+## 0, unless another check fails (3), and its output keeps its bindings: the
+## listing (llvm-cil-dump) or the text (--lto-emit-asm) has the function's
+## usual P/Invoke and, where the program calls through the pointer, the
+## managed calli of that call.
+## Every warned link runs again with --fatal-warnings, which makes the
+## warning an error: the link fails and writes nothing (fatal/ stays empty).
+## (1) GetProcAddress, its result called, on x86_64-pc-windows-msvc-msil
+##     from kernel32.def's import library, through a CIL object (llc
+##     -filetype=obj), LTO with an image and --lto-emit-asm; the same with
+##     dllimport declarations, as <windows.h> declares the functions.
+## (2) dlsym on x86_64-unknown-linux-gnu-msil from a libc.so.6 stand-in
+##     (dlopen, dlsym and dlvsym at GLIBC_2.34, as glibc 2.34 and later
+##     define them), the same three ways, and dlvsym through an object.
+## (3) The three ways each: an address-only reference (dlsym's address in a
+##     table, through which main calls it); the import_name declaration
+##     my_lookup, whose import name dlsym binds natively; the explicit import
+##     get_proc, import_module("kernel32.dll") with
+##     import_name("GetProcAddress"), which binds to its own module with no
+##     library on the command line; GetProcAddress itself with
+##     import_module("kernel32.dll") alone; find_proc, which an
+##     oldnames-style weak alias resolves to the import library's
+##     GetProcAddress, its native entry; and a declaration named dlsym with
+##     import_name("dlopen"), whose symbol name alone is listed (its import
+##     name and its entry, dlopen, are not), from libc.so.6 and, with
+##     import_module("libc.so.6"), as an explicit import with no library.
+##     The warning comes besides the function's other checks, the three ways:
+##     T-FX4-1, then the other check's error, for dlsym declared with no
+##     prototype, its address alone used (in a table; under --lto-emit-asm
+##     the error is the code generator's, with no '>>> referenced by' line);
+##     declared variadic, its address alone used, from libc.so.6 and as an
+##     explicit import, import_module("libc.so.6"); declared variadic and
+##     called; and declared with import_name("qsort"), a function of the
+##     callback list, or import_name("strtold"), a 'long double' function.
+##     Under --lto-emit-asm, --fatal-warnings stops the link before code
+##     generation, so the code generator's own errors are not printed.
+## (4) One warning per symbol and link: two inputs that call dlsym give two
+##     '>>> referenced by' lines (objects, an object with a bitcode file,
+##     and bitcode files under --lto-emit-asm), checked in either order, and
+##     four give three and '>>> referenced 1 more times' (objects, and
+##     bitcode files with an image and under --lto-emit-asm), pinned in load
+##     order, as undefined.test pins the error path's lines. A function that
+##     calls both dlsym and dlvsym gives two warnings, dlsym's first, each
+##     with its one line, the three ways; so does one that calls my_lookup
+##     (import_name("dlsym")) and then dlsym, two symbols that bind to one
+##     native entry, my_lookup's first. Through objects only live code is
+##     named: a function that nothing calls, which calls dlsym too, adds no
+##     line, since --gc-sections (the default) drops it (with
+##     --no-gc-sections it stays and is named); the lines of bitcode files
+##     come from their symbol tables before LTO, as the error path's do, and
+##     name it. A member of the program's own archive, an object or a
+##     bitcode file, is '<archive>(<member>):(<function>)'.
+## (5) A -shared library whose export calls dlsym warns at its own link; a
+##     program that calls only that export does not, with libc.so.6 on its
+##     command line too.
+## (6) No warning ('count 0'), each the three ways: a function that nothing
+##     calls, which the object link's --gc-sections (the default) and LTO
+##     drop, and a declaration that nothing references (with
+##     --no-gc-sections the function stays, and its call warns); the
+##     --lto-emit-asm link loses both declarations, dlsym's and dlvsym's,
+##     before its import analysis. At --lto-O0 that analysis sees bodies that
+##     the output never holds, with their calls, so its own rule keeps the
+##     declarations quiet: a discardable copy (linkonce_odr in a COMDAT) that
+##     nothing calls, which calls GetProcAddress, directly or through an
+##     explicit import, and which the analysis drops as code generation does
+##     (D26); and an available_externally body that calls dlsym. Also the
+##     program's own definition of dlsym; the data-import helper's own
+##     LoadLibraryW and GetProcAddress (Windows) or dlopen and dlsym (ELF)
+##     P/Invokes for a native data import, with kernel32.lib or libc.so.6 on
+##     the command line (the helper adds no reference: a program that
+##     imports native data and calls dlsym or GetProcAddress itself warns
+##     once, for its own call); and a dlsym call on msil64-unknown-dotnet,
+##     which binds nothing natively and keeps its undefined-symbol error.
+## (7) Through objects (llc -mtriple), on the six host triples that the
+##     gate does not run: x86_64-w64-windows-gnu-msil (an llvm-dlltool import
+##     library), x86_64-unknown-linux-musl-msil (a libc.so stand-in),
+##     aarch64-unknown-linux-gnu-msil (an EM_AARCH64 libc.so.6 stand-in),
+##     aarch64-unknown-linux-musl-msil (an EM_AARCH64 libc.so stand-in),
+##     aarch64-pc-windows-msvc-msil (an ARM64 import library, llvm-lib
+##     /machine:arm64) and aarch64-w64-windows-gnu-msil (an ARM64
+##     llvm-dlltool import library, -m arm64); each listing also shows the
+##     image's machine.
+## Each warned program that looks a function up calls it through the
+## pointer, a function that takes nothing and returns int (GetTickCount,
+## getpid), so its output, where the link writes one, has 'calli int32()'.
+
+# REQUIRES: llvm-cil-dump
+# RUN: rm -rf %t && split-file %s %t && cd %t
+# RUN: mkdir arm64 musl a64 a64-musl xlibc fatal
+
+## The native stand-ins: kernel32.def as import libraries for x64 and ARM64,
+## from llvm-lib and from llvm-dlltool; data.def for the Windows data
+## import; aliases.lib, the weak alias find_proc; libc.yaml as glibc's
+## libc.so.6 (libc.map's versions) and musl's libc.so, for EM_X86_64 and
+## EM_AARCH64; and xlibc.yaml as a libc.so.6 that also defines qsort and
+## strtold, unversioned.
+# RUN: llvm-lib /machine:x64 /def:kernel32.def /out:kernel32.lib
+# RUN: llvm-lib /machine:arm64 /def:kernel32.def /out:arm64/kernel32.lib
+# RUN: llvm-dlltool -m i386:x86-64 -d kernel32.def -l libkernel32.a
+# RUN: llvm-dlltool -m arm64 -d kernel32.def -l arm64/libkernel32.a
+# RUN: llvm-lib /machine:x64 /def:data.def /out:data.lib
+# RUN: yaml2obj alias.yaml -o alias.obj
+# RUN: llvm-ar rcs aliases.lib alias.obj
+# RUN: yaml2obj libc.yaml -o libc.o
+# RUN: ld.lld -shared -soname libc.so.6 --version-script libc.map libc.o -o libc.so.6
+# RUN: ld.lld -shared -soname libc.so libc.o -o musl/libc.so
+# RUN: yaml2obj -D MACHINE=EM_AARCH64 libc.yaml -o a64/libc.o
+# RUN: ld.lld -shared -soname libc.so.6 --version-script libc.map a64/libc.o -o a64/libc.so.6
+# RUN: ld.lld -shared -soname libc.so a64/libc.o -o a64-musl/libc.so
+# RUN: llvm-readobj --file-headers a64/libc.so.6 | FileCheck %s --check-prefix=A64-ELF
+# RUN: llvm-readobj --file-headers a64-musl/libc.so | FileCheck %s --check-prefix=A64-ELF
+# A64-ELF: Machine: EM_AARCH64
+# RUN: yaml2obj xlibc.yaml -o xlibc/libc.o
+# RUN: ld.lld -shared -soname libc.so.6 xlibc/libc.o -o xlibc/libc.so.6
+
+## %{warn} and %{fatal}: T-FX4-1 as a warning or as an error, once, with its
+## one '>>> referenced by' line, and nothing else. %{dump}: the image's
+## P/Invoke (method and ImplMap row) and the calli; %{asm} and %{asm-as}:
+## the same in the text, without and with an entry of its own.
+# DEFINE: %{only} = --implicit-check-not="PLEASE submit" --implicit-check-not="Stack dump" \
+# DEFINE:   --implicit-check-not="LLVM ERROR" --implicit-check-not=error: --implicit-check-not=warning: \
+# DEFINE:   --implicit-check-not=">>>"
+# DEFINE: %{warn} = FileCheck %s --check-prefixes=MSG,ONE -DKIND=warning %{only}
+# DEFINE: %{fatal} = FileCheck %s --check-prefixes=MSG,ONE -DKIND=error %{only}
+# DEFINE: %{dump} = FileCheck %s --check-prefix=DUMP
+# DEFINE: %{asm} = FileCheck %s --check-prefix=ASM
+# DEFINE: %{asm-as} = FileCheck %s --check-prefix=ASM-AS
+# DEFINE: %{gpa} = -DNAME=GetProcAddress -DMOD=KERNEL32.dll -DENTRY=GetProcAddress
+# DEFINE: %{dlsym} = -DNAME=dlsym -DMOD=libc.so.6 -DENTRY=dlsym
+
+# MSG:      {{^}}msil-ld: [[KIND]]: native function '[[NAME]]' ([[MOD]]) returns native function pointers; a call through one skips the transition to native code, which is not supported for MSIL yet; declare the function it looks up and call it directly{{$}}
+# ONE-NEXT: {{^}}>>> referenced by [[REF]]:([[FN]]){{$}}
+# MACHINE:  {{^}}pe PE32+ machine=[[MACHINE]] exe subsystem=3{{$}}
+# DUMP-DAG: {{^}}  .method '[[NAME]]' native int({{[a-z ,]+}}) flags=0x2093 impl=0x0080{{$}}
+# DUMP-DAG: {{^}}    .pinvokeimpl '[[MOD]]' entry '[[ENTRY]]' flags=0x0201{{$}}
+# DUMP-DAG: {{^}}    L{{[0-9]+}}: calli int32(){{$}}
+# ASM-DAG: {{^}}.method assembly hidebysig static pinvokeimpl("[[MOD]]" nomangle cdecl) native int '[[NAME]]'({{[a-z ,]+}}) cil managed preservesig {}{{$}}
+# ASM-DAG: {{^}}  calli int32(){{$}}
+# ASM-AS-DAG: {{^}}.method assembly hidebysig static pinvokeimpl("[[MOD]]" as "[[ENTRY]]" nomangle cdecl) native int '[[NAME]]'({{[a-z ,]+}}) cil managed preservesig {}{{$}}
+# ASM-AS-DAG: {{^}}  calli int32(){{$}}
+
+## (1) GetProcAddress from the import library, then dllimport declarations.
+# RUN: llc -filetype=obj gpa.ll -o gpa.o
+# RUN: llvm-as gpa.ll -o gpa.bc
+# RUN: msil-ld gpa.o kernel32.lib -o gpa.exe 2>&1 | %{warn} %{gpa} -DREF=gpa.o -DFN=main
+# RUN: llvm-cil-dump gpa.exe | %{dump} %{gpa}
+# RUN: not msil-ld --fatal-warnings gpa.o kernel32.lib -o fatal/gpa.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa.o -DFN=main
+# RUN: msil-ld gpa.bc kernel32.lib -o gpa-lto.exe 2>&1 | %{warn} %{gpa} -DREF=gpa.bc -DFN=main
+# RUN: llvm-cil-dump gpa-lto.exe | %{dump} %{gpa}
+# RUN: not msil-ld --fatal-warnings gpa.bc kernel32.lib -o fatal/gpa-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm gpa.bc kernel32.lib -o gpa.il 2>&1 | %{warn} %{gpa} -DREF=gpa.bc -DFN=main
+# RUN: %{asm} %{gpa} --input-file=gpa.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm gpa.bc kernel32.lib -o fatal/gpa.il 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa.bc -DFN=main
+# RUN: llc -filetype=obj gpa-imp.ll -o gpa-imp.o
+# RUN: llvm-as gpa-imp.ll -o gpa-imp.bc
+# RUN: msil-ld gpa-imp.o kernel32.lib -o gpa-imp.exe 2>&1 | %{warn} %{gpa} -DREF=gpa-imp.o -DFN=main
+# RUN: llvm-cil-dump gpa-imp.exe | %{dump} %{gpa}
+# RUN: not msil-ld --fatal-warnings gpa-imp.o kernel32.lib -o fatal/gpa-imp.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa-imp.o -DFN=main
+# RUN: msil-ld gpa-imp.bc kernel32.lib -o gpa-imp-lto.exe 2>&1 | %{warn} %{gpa} -DREF=gpa-imp.bc -DFN=main
+# RUN: llvm-cil-dump gpa-imp-lto.exe | %{dump} %{gpa}
+# RUN: not msil-ld --fatal-warnings gpa-imp.bc kernel32.lib -o fatal/gpa-imp-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa-imp.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm gpa-imp.bc kernel32.lib -o gpa-imp.il 2>&1 \
+# RUN:   | %{warn} %{gpa} -DREF=gpa-imp.bc -DFN=main
+# RUN: %{asm} %{gpa} --input-file=gpa-imp.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm gpa-imp.bc kernel32.lib -o fatal/gpa-imp.il 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa-imp.bc -DFN=main
+
+## (2) dlsym from libc.so.6, then dlvsym through an object.
+# RUN: llc -filetype=obj dls.ll -o dls.o
+# RUN: llvm-as dls.ll -o dls.bc
+# RUN: msil-ld dls.o libc.so.6 -o dls.exe 2>&1 | %{warn} %{dlsym} -DREF=dls.o -DFN=main
+# RUN: llvm-cil-dump dls.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings dls.o libc.so.6 -o fatal/dls.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=dls.o -DFN=main
+# RUN: msil-ld dls.bc libc.so.6 -o dls-lto.exe 2>&1 | %{warn} %{dlsym} -DREF=dls.bc -DFN=main
+# RUN: llvm-cil-dump dls-lto.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings dls.bc libc.so.6 -o fatal/dls-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=dls.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm dls.bc libc.so.6 -o dls.il 2>&1 | %{warn} %{dlsym} -DREF=dls.bc -DFN=main
+# RUN: %{asm} %{dlsym} --input-file=dls.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm dls.bc libc.so.6 -o fatal/dls.il 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=dls.bc -DFN=main
+# DEFINE: %{dlvsym} = -DNAME=dlvsym -DMOD=libc.so.6 -DENTRY=dlvsym
+# RUN: llc -filetype=obj dlv.ll -o dlv.o
+# RUN: msil-ld dlv.o libc.so.6 -o dlv.exe 2>&1 | %{warn} %{dlvsym} -DREF=dlv.o -DFN=main
+# RUN: llvm-cil-dump dlv.exe | %{dump} %{dlvsym}
+# RUN: not msil-ld --fatal-warnings dlv.o libc.so.6 -o fatal/dlv.exe 2>&1 \
+# RUN:   | %{fatal} %{dlvsym} -DREF=dlv.o -DFN=main
+
+## (3) The address in a table: the reference is the table's.
+# RUN: llc -filetype=obj addr.ll -o addr.o
+# RUN: llvm-as addr.ll -o addr.bc
+# RUN: msil-ld addr.o libc.so.6 -o addr.exe 2>&1 | %{warn} %{dlsym} -DREF=addr.o -DFN=loaders
+# RUN: llvm-cil-dump addr.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings addr.o libc.so.6 -o fatal/addr.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=addr.o -DFN=loaders
+# RUN: msil-ld addr.bc libc.so.6 -o addr-lto.exe 2>&1 | %{warn} %{dlsym} -DREF=addr.bc -DFN=loaders
+# RUN: llvm-cil-dump addr-lto.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings addr.bc libc.so.6 -o fatal/addr-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=addr.bc -DFN=loaders
+# RUN: msil-ld --lto-emit-asm addr.bc libc.so.6 -o addr.il 2>&1 | %{warn} %{dlsym} -DREF=addr.bc -DFN=loaders
+# RUN: %{asm} %{dlsym} --input-file=addr.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm addr.bc libc.so.6 -o fatal/addr.il 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=addr.bc -DFN=loaders
+
+## Besides the function's other checks, the three ways: T-FX4-1 with its
+## line, an empty line, then the other check's error, and nothing else. A
+## prototype-less dlsym whose address alone is used fails with its own error.
+## Under --lto-emit-asm that error is the code generator's, with the module
+## and no '>>> referenced by' line; there, with --fatal-warnings, the link
+## stops before code generation (an error of the analysis before it skips
+## it), so T-FX4-1 is its only error.
+# DEFINE: %{noproto} = FileCheck %s --check-prefixes=MSG,NOPROTO %{dlsym} %{only}
+# DEFINE: %{noproto-asm} = FileCheck %s --check-prefixes=MSG,NOPROTO-ASM %{dlsym} %{only}
+# NOPROTO-NEXT:     {{^}}>>> referenced by [[REF]]:(loaders){{$}}
+# NOPROTO-EMPTY:
+# NOPROTO-NEXT:     {{^}}msil-ld: error: the signature of prototype-less function 'dlsym' cannot be derived: its address is used, but it is never called directly; declare it with a prototype{{$}}
+# NOPROTO-NEXT:     {{^}}>>> referenced by [[REF]]:(loaders){{$}}
+# NOPROTO-ASM-NEXT: {{^}}>>> referenced by noproto.bc:(loaders){{$}}
+# NOPROTO-ASM-EMPTY:
+# NOPROTO-ASM-NEXT: {{^}}msil-ld: error: the signature of prototype-less function 'dlsym' (libc.so.6) cannot be derived: its address is used, but it is never called directly; declare it with a prototype{{$}}
+# RUN: llc -filetype=obj noproto.ll -o noproto.o
+# RUN: llvm-as noproto.ll -o noproto.bc
+# RUN: not msil-ld noproto.o libc.so.6 -o noproto.exe 2>&1 | %{noproto} -DKIND=warning -DREF=noproto.o
+# RUN: not msil-ld --fatal-warnings noproto.o libc.so.6 -o fatal/noproto.exe 2>&1 \
+# RUN:   | %{noproto} -DKIND=error -DREF=noproto.o
+# RUN: not msil-ld noproto.bc libc.so.6 -o noproto-lto.exe 2>&1 | %{noproto} -DKIND=warning -DREF=noproto.bc
+# RUN: not msil-ld --fatal-warnings noproto.bc libc.so.6 -o fatal/noproto-lto.exe 2>&1 \
+# RUN:   | %{noproto} -DKIND=error -DREF=noproto.bc
+# RUN: not msil-ld --lto-emit-asm noproto.bc libc.so.6 -o noproto.il 2>&1 | %{noproto-asm} -DKIND=warning
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm noproto.bc libc.so.6 -o fatal/noproto.il 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=noproto.bc -DFN=loaders
+
+## A variadic dlsym, its address alone used, from libc.so.6 (vaddr) and as an
+## explicit import, import_module("libc.so.6"), with no library (xvaddr):
+## the error of a native variadic function's address, alike for both. A
+## variadic dlsym called (vcall): it has no va_list variant. dlsym with
+## import_name("qsort") (cb), a function of the callback list, or
+## import_name("strtold") (ldbl), a 'long double' function, from
+## xlibc/libc.so.6, which defines both.
+# DEFINE: %{vaddr} = FileCheck %s --check-prefixes=MSG,VADDR %{dlsym} %{only}
+# DEFINE: %{vcall} = FileCheck %s --check-prefixes=MSG,VCALL %{dlsym} %{only}
+# DEFINE: %{cb} = FileCheck %s --check-prefixes=MSG,CB %{dlsym} %{only}
+# DEFINE: %{ldbl} = FileCheck %s --check-prefixes=MSG,LDBL %{dlsym} %{only}
+# VADDR-NEXT: {{^}}>>> referenced by [[REF]]:(loaders){{$}}
+# VADDR-EMPTY:
+# VADDR-NEXT: {{^}}msil-ld: error: the address of native variadic function 'dlsym' (libc.so.6) is not supported for MSIL yet{{$}}
+# VADDR-NEXT: {{^}}>>> referenced by [[REF]]:(loaders){{$}}
+# VCALL-NEXT: {{^}}>>> referenced by [[REF]]:(main){{$}}
+# VCALL-EMPTY:
+# VCALL-NEXT: {{^}}msil-ld: error: native function 'dlsym' (libc.so.6) is variadic and has neither a va_list variant nor an entry in the fixed-arity list{{$}}
+# VCALL-NEXT: {{^}}>>> referenced by [[REF]]:(main){{$}}
+# CB-NEXT:    {{^}}>>> referenced by [[REF]]:(main){{$}}
+# CB-EMPTY:
+# CB-NEXT:    {{^}}msil-ld: error: native function 'dlsym' (libc.so.6) takes a C function pointer; passing C functions to native code is not supported for MSIL yet{{$}}
+# CB-NEXT:    {{^}}>>> referenced by [[REF]]:(main){{$}}
+# LDBL-NEXT:  {{^}}>>> referenced by [[REF]]:(main){{$}}
+# LDBL-EMPTY:
+# LDBL-NEXT:  {{^}}msil-ld: error: native function 'dlsym' (libc.so.6) takes or returns a native 'long double', which is not supported for MSIL; the helper archive clang_rt.builtins forwards the 'long double' functions that have a 'double' counterpart{{$}}
+# LDBL-NEXT:  {{^}}>>> referenced by [[REF]]:(main){{$}}
+# RUN: llc -filetype=obj vaddr.ll -o vaddr.o
+# RUN: llvm-as vaddr.ll -o vaddr.bc
+# RUN: not msil-ld vaddr.o libc.so.6 -o vaddr.exe 2>&1 | %{vaddr} -DKIND=warning -DREF=vaddr.o
+# RUN: not msil-ld --fatal-warnings vaddr.o libc.so.6 -o fatal/vaddr.exe 2>&1 \
+# RUN:   | %{vaddr} -DKIND=error -DREF=vaddr.o
+# RUN: not msil-ld vaddr.bc libc.so.6 -o vaddr-lto.exe 2>&1 | %{vaddr} -DKIND=warning -DREF=vaddr.bc
+# RUN: not msil-ld --fatal-warnings vaddr.bc libc.so.6 -o fatal/vaddr-lto.exe 2>&1 \
+# RUN:   | %{vaddr} -DKIND=error -DREF=vaddr.bc
+# RUN: not msil-ld --lto-emit-asm vaddr.bc libc.so.6 -o vaddr.il 2>&1 | %{vaddr} -DKIND=warning -DREF=vaddr.bc
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm vaddr.bc libc.so.6 -o fatal/vaddr.il 2>&1 \
+# RUN:   | %{vaddr} -DKIND=error -DREF=vaddr.bc
+# RUN: llc -filetype=obj xvaddr.ll -o xvaddr.o
+# RUN: llvm-as xvaddr.ll -o xvaddr.bc
+# RUN: not msil-ld xvaddr.o -o xvaddr.exe 2>&1 | %{vaddr} -DKIND=warning -DREF=xvaddr.o
+# RUN: not msil-ld --fatal-warnings xvaddr.o -o fatal/xvaddr.exe 2>&1 \
+# RUN:   | %{vaddr} -DKIND=error -DREF=xvaddr.o
+# RUN: not msil-ld xvaddr.bc -o xvaddr-lto.exe 2>&1 | %{vaddr} -DKIND=warning -DREF=xvaddr.bc
+# RUN: not msil-ld --fatal-warnings xvaddr.bc -o fatal/xvaddr-lto.exe 2>&1 \
+# RUN:   | %{vaddr} -DKIND=error -DREF=xvaddr.bc
+# RUN: not msil-ld --lto-emit-asm xvaddr.bc -o xvaddr.il 2>&1 | %{vaddr} -DKIND=warning -DREF=xvaddr.bc
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm xvaddr.bc -o fatal/xvaddr.il 2>&1 \
+# RUN:   | %{vaddr} -DKIND=error -DREF=xvaddr.bc
+# RUN: llc -filetype=obj vcall.ll -o vcall.o
+# RUN: llvm-as vcall.ll -o vcall.bc
+# RUN: not msil-ld vcall.o libc.so.6 -o vcall.exe 2>&1 | %{vcall} -DKIND=warning -DREF=vcall.o
+# RUN: not msil-ld --fatal-warnings vcall.o libc.so.6 -o fatal/vcall.exe 2>&1 \
+# RUN:   | %{vcall} -DKIND=error -DREF=vcall.o
+# RUN: not msil-ld vcall.bc libc.so.6 -o vcall-lto.exe 2>&1 | %{vcall} -DKIND=warning -DREF=vcall.bc
+# RUN: not msil-ld --fatal-warnings vcall.bc libc.so.6 -o fatal/vcall-lto.exe 2>&1 \
+# RUN:   | %{vcall} -DKIND=error -DREF=vcall.bc
+# RUN: not msil-ld --lto-emit-asm vcall.bc libc.so.6 -o vcall.il 2>&1 | %{vcall} -DKIND=warning -DREF=vcall.bc
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm vcall.bc libc.so.6 -o fatal/vcall.il 2>&1 \
+# RUN:   | %{vcall} -DKIND=error -DREF=vcall.bc
+# RUN: llc -filetype=obj cb.ll -o cb.o
+# RUN: llvm-as cb.ll -o cb.bc
+# RUN: not msil-ld cb.o xlibc/libc.so.6 -o cb.exe 2>&1 | %{cb} -DKIND=warning -DREF=cb.o
+# RUN: not msil-ld --fatal-warnings cb.o xlibc/libc.so.6 -o fatal/cb.exe 2>&1 \
+# RUN:   | %{cb} -DKIND=error -DREF=cb.o
+# RUN: not msil-ld cb.bc xlibc/libc.so.6 -o cb-lto.exe 2>&1 | %{cb} -DKIND=warning -DREF=cb.bc
+# RUN: not msil-ld --fatal-warnings cb.bc xlibc/libc.so.6 -o fatal/cb-lto.exe 2>&1 \
+# RUN:   | %{cb} -DKIND=error -DREF=cb.bc
+# RUN: not msil-ld --lto-emit-asm cb.bc xlibc/libc.so.6 -o cb.il 2>&1 | %{cb} -DKIND=warning -DREF=cb.bc
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm cb.bc xlibc/libc.so.6 -o fatal/cb.il 2>&1 \
+# RUN:   | %{cb} -DKIND=error -DREF=cb.bc
+# RUN: llc -filetype=obj ldbl.ll -o ldbl.o
+# RUN: llvm-as ldbl.ll -o ldbl.bc
+# RUN: not msil-ld ldbl.o xlibc/libc.so.6 -o ldbl.exe 2>&1 | %{ldbl} -DKIND=warning -DREF=ldbl.o
+# RUN: not msil-ld --fatal-warnings ldbl.o xlibc/libc.so.6 -o fatal/ldbl.exe 2>&1 \
+# RUN:   | %{ldbl} -DKIND=error -DREF=ldbl.o
+# RUN: not msil-ld ldbl.bc xlibc/libc.so.6 -o ldbl-lto.exe 2>&1 | %{ldbl} -DKIND=warning -DREF=ldbl.bc
+# RUN: not msil-ld --fatal-warnings ldbl.bc xlibc/libc.so.6 -o fatal/ldbl-lto.exe 2>&1 \
+# RUN:   | %{ldbl} -DKIND=error -DREF=ldbl.bc
+# RUN: not msil-ld --lto-emit-asm ldbl.bc xlibc/libc.so.6 -o ldbl.il 2>&1 | %{ldbl} -DKIND=warning -DREF=ldbl.bc
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm ldbl.bc xlibc/libc.so.6 -o fatal/ldbl.il 2>&1 \
+# RUN:   | %{ldbl} -DKIND=error -DREF=ldbl.bc
+
+## import_name("dlsym"): the text names my_lookup, the module comes from the
+## lookup, and the entry is dlsym.
+# DEFINE: %{lookup} = -DNAME=my_lookup -DMOD=libc.so.6 -DENTRY=dlsym
+# RUN: llc -filetype=obj entry.ll -o entry.o
+# RUN: llvm-as entry.ll -o entry.bc
+# RUN: msil-ld entry.o libc.so.6 -o entry.exe 2>&1 | %{warn} %{lookup} -DREF=entry.o -DFN=main
+# RUN: llvm-cil-dump entry.exe | %{dump} %{lookup}
+# RUN: not msil-ld --fatal-warnings entry.o libc.so.6 -o fatal/entry.exe 2>&1 \
+# RUN:   | %{fatal} %{lookup} -DREF=entry.o -DFN=main
+# RUN: msil-ld entry.bc libc.so.6 -o entry-lto.exe 2>&1 | %{warn} %{lookup} -DREF=entry.bc -DFN=main
+# RUN: llvm-cil-dump entry-lto.exe | %{dump} %{lookup}
+# RUN: not msil-ld --fatal-warnings entry.bc libc.so.6 -o fatal/entry-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{lookup} -DREF=entry.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm entry.bc libc.so.6 -o entry.il 2>&1 | %{warn} %{lookup} -DREF=entry.bc -DFN=main
+# RUN: %{asm-as} %{lookup} --input-file=entry.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm entry.bc libc.so.6 -o fatal/entry.il 2>&1 \
+# RUN:   | %{fatal} %{lookup} -DREF=entry.bc -DFN=main
+
+## import_module("kernel32.dll") with import_name("GetProcAddress"): the
+## text names get_proc and the module as written, with no library.
+# DEFINE: %{proc} = -DNAME=get_proc -DMOD=kernel32.dll -DENTRY=GetProcAddress
+# RUN: llc -filetype=obj explicit.ll -o explicit.o
+# RUN: llvm-as explicit.ll -o explicit.bc
+# RUN: msil-ld explicit.o -o explicit.exe 2>&1 | %{warn} %{proc} -DREF=explicit.o -DFN=main
+# RUN: llvm-cil-dump explicit.exe | %{dump} %{proc}
+# RUN: not msil-ld --fatal-warnings explicit.o -o fatal/explicit.exe 2>&1 \
+# RUN:   | %{fatal} %{proc} -DREF=explicit.o -DFN=main
+# RUN: msil-ld explicit.bc -o explicit-lto.exe 2>&1 | %{warn} %{proc} -DREF=explicit.bc -DFN=main
+# RUN: llvm-cil-dump explicit-lto.exe | %{dump} %{proc}
+# RUN: not msil-ld --fatal-warnings explicit.bc -o fatal/explicit-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{proc} -DREF=explicit.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm explicit.bc -o explicit.il 2>&1 | %{warn} %{proc} -DREF=explicit.bc -DFN=main
+# RUN: %{asm-as} %{proc} --input-file=explicit.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm explicit.bc -o fatal/explicit.il 2>&1 \
+# RUN:   | %{fatal} %{proc} -DREF=explicit.bc -DFN=main
+
+## import_module("kernel32.dll") alone: the symbol name, its own module.
+# DEFINE: %{named} = -DNAME=GetProcAddress -DMOD=kernel32.dll -DENTRY=GetProcAddress
+# RUN: llc -filetype=obj explicit-name.ll -o explicit-name.o
+# RUN: llvm-as explicit-name.ll -o explicit-name.bc
+# RUN: msil-ld explicit-name.o -o explicit-name.exe 2>&1 | %{warn} %{named} -DREF=explicit-name.o -DFN=main
+# RUN: llvm-cil-dump explicit-name.exe | %{dump} %{named}
+# RUN: not msil-ld --fatal-warnings explicit-name.o -o fatal/explicit-name.exe 2>&1 \
+# RUN:   | %{fatal} %{named} -DREF=explicit-name.o -DFN=main
+# RUN: msil-ld explicit-name.bc -o explicit-name-lto.exe 2>&1 \
+# RUN:   | %{warn} %{named} -DREF=explicit-name.bc -DFN=main
+# RUN: llvm-cil-dump explicit-name-lto.exe | %{dump} %{named}
+# RUN: not msil-ld --fatal-warnings explicit-name.bc -o fatal/explicit-name-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{named} -DREF=explicit-name.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm explicit-name.bc -o explicit-name.il 2>&1 \
+# RUN:   | %{warn} %{named} -DREF=explicit-name.bc -DFN=main
+# RUN: %{asm} %{named} --input-file=explicit-name.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm explicit-name.bc -o fatal/explicit-name.il 2>&1 \
+# RUN:   | %{fatal} %{named} -DREF=explicit-name.bc -DFN=main
+
+## The weak alias find_proc -> GetProcAddress: the native entry is listed.
+# DEFINE: %{alias} = -DNAME=find_proc -DMOD=KERNEL32.dll -DENTRY=GetProcAddress
+# RUN: llc -filetype=obj alias.ll -o alias.o
+# RUN: llvm-as alias.ll -o alias.bc
+# RUN: msil-ld alias.o kernel32.lib aliases.lib -o alias.exe 2>&1 | %{warn} %{alias} -DREF=alias.o -DFN=main
+# RUN: llvm-cil-dump alias.exe | %{dump} %{alias}
+# RUN: not msil-ld --fatal-warnings alias.o kernel32.lib aliases.lib -o fatal/alias.exe 2>&1 \
+# RUN:   | %{fatal} %{alias} -DREF=alias.o -DFN=main
+# RUN: msil-ld alias.bc kernel32.lib aliases.lib -o alias-lto.exe 2>&1 \
+# RUN:   | %{warn} %{alias} -DREF=alias.bc -DFN=main
+# RUN: llvm-cil-dump alias-lto.exe | %{dump} %{alias}
+# RUN: not msil-ld --fatal-warnings alias.bc kernel32.lib aliases.lib -o fatal/alias-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{alias} -DREF=alias.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm alias.bc kernel32.lib aliases.lib -o alias.il 2>&1 \
+# RUN:   | %{warn} %{alias} -DREF=alias.bc -DFN=main
+# RUN: %{asm-as} %{alias} --input-file=alias.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm alias.bc kernel32.lib aliases.lib -o fatal/alias.il 2>&1 \
+# RUN:   | %{fatal} %{alias} -DREF=alias.bc -DFN=main
+
+## dlsym with import_name("dlopen"): the symbol name alone is listed. The
+## text names dlsym, which binds the entry dlopen, from libc.so.6 or, with
+## import_module("libc.so.6"), from its own module with no library.
+# NAMEONLY:      {{^}}  .method 'dlsym' native int(native int, int32) flags=0x2093 impl=0x0080{{$}}
+# NAMEONLY-NEXT: {{^}}    .pinvokeimpl 'libc.so.6' entry 'dlopen' flags=0x0201{{$}}
+# NAMEONLY-ASM:  {{^}}.method assembly hidebysig static pinvokeimpl("libc.so.6" as "dlopen" nomangle cdecl) native int 'dlsym'(native int, int32) cil managed preservesig {}{{$}}
+# RUN: llc -filetype=obj nameonly.ll -o nameonly.o
+# RUN: llvm-as nameonly.ll -o nameonly.bc
+# RUN: msil-ld nameonly.o libc.so.6 -o nameonly.exe 2>&1 | %{warn} %{dlsym} -DREF=nameonly.o -DFN=main
+# RUN: llvm-cil-dump nameonly.exe | FileCheck %s --check-prefix=NAMEONLY
+# RUN: not msil-ld --fatal-warnings nameonly.o libc.so.6 -o fatal/nameonly.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=nameonly.o -DFN=main
+# RUN: msil-ld nameonly.bc libc.so.6 -o nameonly-lto.exe 2>&1 | %{warn} %{dlsym} -DREF=nameonly.bc -DFN=main
+# RUN: llvm-cil-dump nameonly-lto.exe | FileCheck %s --check-prefix=NAMEONLY
+# RUN: not msil-ld --fatal-warnings nameonly.bc libc.so.6 -o fatal/nameonly-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=nameonly.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm nameonly.bc libc.so.6 -o nameonly.il 2>&1 \
+# RUN:   | %{warn} %{dlsym} -DREF=nameonly.bc -DFN=main
+# RUN: FileCheck %s --check-prefix=NAMEONLY-ASM --input-file=nameonly.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm nameonly.bc libc.so.6 -o fatal/nameonly.il 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=nameonly.bc -DFN=main
+# RUN: llc -filetype=obj nameonly-exp.ll -o nameonly-exp.o
+# RUN: llvm-as nameonly-exp.ll -o nameonly-exp.bc
+# RUN: msil-ld nameonly-exp.o -o nameonly-exp.exe 2>&1 | %{warn} %{dlsym} -DREF=nameonly-exp.o -DFN=main
+# RUN: llvm-cil-dump nameonly-exp.exe | FileCheck %s --check-prefix=NAMEONLY
+# RUN: not msil-ld --fatal-warnings nameonly-exp.o -o fatal/nameonly-exp.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=nameonly-exp.o -DFN=main
+# RUN: msil-ld nameonly-exp.bc -o nameonly-exp-lto.exe 2>&1 \
+# RUN:   | %{warn} %{dlsym} -DREF=nameonly-exp.bc -DFN=main
+# RUN: llvm-cil-dump nameonly-exp-lto.exe | FileCheck %s --check-prefix=NAMEONLY
+# RUN: not msil-ld --fatal-warnings nameonly-exp.bc -o fatal/nameonly-exp-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=nameonly-exp.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm nameonly-exp.bc -o nameonly-exp.il 2>&1 \
+# RUN:   | %{warn} %{dlsym} -DREF=nameonly-exp.bc -DFN=main
+# RUN: FileCheck %s --check-prefix=NAMEONLY-ASM --input-file=nameonly-exp.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm nameonly-exp.bc -o fatal/nameonly-exp.il 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=nameonly-exp.bc -DFN=main
+
+## (4) Two references: PAIR takes exactly two '>>> referenced by' lines,
+## and REFS finds main's and f2's among them, in either order.
+# RUN: llc -filetype=obj pair.ll -o pair.o
+# RUN: llc -filetype=obj f2.ll -o f2.o
+# RUN: llc -filetype=obj f3.ll -o f3.o
+# RUN: llc -filetype=obj f4.ll -o f4.o
+# RUN: llc -filetype=obj quad.ll -o quad.o
+# RUN: llvm-as pair.ll -o pair.bc
+# RUN: llvm-as f2.ll -o f2.bc
+# RUN: llvm-as f3.ll -o f3.bc
+# RUN: llvm-as f4.ll -o f4.bc
+# RUN: llvm-as quad.ll -o quad.bc
+# DEFINE: %{pair} = FileCheck %s --check-prefixes=MSG,PAIR %{dlsym} %{only}
+# DEFINE: %{refs} = FileCheck %s --check-prefix=REFS
+# PAIR-NEXT: {{^}}>>> referenced by {{.+}}{{$}}
+# PAIR-NEXT: {{^}}>>> referenced by {{.+}}{{$}}
+# REFS-DAG:  {{^}}>>> referenced by [[MAIN]]:(main){{$}}
+# REFS-DAG:  {{^}}>>> referenced by [[F2]]:(f2){{$}}
+# RUN: msil-ld pair.o f2.o libc.so.6 -o pair.exe > pair.txt 2>&1
+# RUN: %{pair} -DKIND=warning --input-file=pair.txt
+# RUN: %{refs} -DMAIN=pair.o -DF2=f2.o --input-file=pair.txt
+# RUN: llvm-cil-dump pair.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings pair.o f2.o libc.so.6 -o fatal/pair.exe > pair-fatal.txt 2>&1
+# RUN: %{pair} -DKIND=error --input-file=pair-fatal.txt
+# RUN: %{refs} -DMAIN=pair.o -DF2=f2.o --input-file=pair-fatal.txt
+# RUN: msil-ld pair.o f2.bc libc.so.6 -o mixed.exe > mixed.txt 2>&1
+# RUN: %{pair} -DKIND=warning --input-file=mixed.txt
+# RUN: %{refs} -DMAIN=pair.o -DF2=f2.bc --input-file=mixed.txt
+# RUN: llvm-cil-dump mixed.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings pair.o f2.bc libc.so.6 -o fatal/mixed.exe > mixed-fatal.txt 2>&1
+# RUN: %{pair} -DKIND=error --input-file=mixed-fatal.txt
+# RUN: %{refs} -DMAIN=pair.o -DF2=f2.bc --input-file=mixed-fatal.txt
+# RUN: msil-ld --lto-emit-asm pair.bc f2.bc libc.so.6 -o pair.il > pair-asm.txt 2>&1
+# RUN: %{pair} -DKIND=warning --input-file=pair-asm.txt
+# RUN: %{refs} -DMAIN=pair.bc -DF2=f2.bc --input-file=pair-asm.txt
+# RUN: %{asm} %{dlsym} --input-file=pair.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm pair.bc f2.bc libc.so.6 -o fatal/pair.il \
+# RUN:   > pair-asm-fatal.txt 2>&1
+# RUN: %{pair} -DKIND=error --input-file=pair-asm-fatal.txt
+# RUN: %{refs} -DMAIN=pair.bc -DF2=f2.bc --input-file=pair-asm-fatal.txt
+
+## Four references: the first three in load order (the command line's:
+## quad, f2, f3), as undefined.test pins the error path's, then the count.
+# DEFINE: %{quad} = FileCheck %s --check-prefixes=MSG,QUAD %{dlsym} %{only}
+# DEFINE: %{quadbc} = FileCheck %s --check-prefixes=MSG,QUADBC %{dlsym} %{only}
+# QUAD-NEXT:   {{^}}>>> referenced by quad.o:(main){{$}}
+# QUAD-NEXT:   {{^}}>>> referenced by f2.o:(f2){{$}}
+# QUAD-NEXT:   {{^}}>>> referenced by f3.o:(f3){{$}}
+# QUAD-NEXT:   {{^}}>>> referenced 1 more times{{$}}
+# QUADBC-NEXT: {{^}}>>> referenced by quad.bc:(main){{$}}
+# QUADBC-NEXT: {{^}}>>> referenced by f2.bc:(f2){{$}}
+# QUADBC-NEXT: {{^}}>>> referenced by f3.bc:(f3){{$}}
+# QUADBC-NEXT: {{^}}>>> referenced 1 more times{{$}}
+# RUN: msil-ld quad.o f2.o f3.o f4.o libc.so.6 -o quad.exe 2>&1 | %{quad} -DKIND=warning
+# RUN: llvm-cil-dump quad.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings quad.o f2.o f3.o f4.o libc.so.6 -o fatal/quad.exe 2>&1 \
+# RUN:   | %{quad} -DKIND=error
+# RUN: msil-ld quad.bc f2.bc f3.bc f4.bc libc.so.6 -o quad-lto.exe 2>&1 | %{quadbc} -DKIND=warning
+# RUN: llvm-cil-dump quad-lto.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings quad.bc f2.bc f3.bc f4.bc libc.so.6 -o fatal/quad-lto.exe 2>&1 \
+# RUN:   | %{quadbc} -DKIND=error
+# RUN: msil-ld --lto-emit-asm quad.bc f2.bc f3.bc f4.bc libc.so.6 -o quad.il 2>&1 | %{quadbc} -DKIND=warning
+# RUN: %{asm} %{dlsym} --input-file=quad.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm quad.bc f2.bc f3.bc f4.bc libc.so.6 -o fatal/quad.il 2>&1 \
+# RUN:   | %{quadbc} -DKIND=error
+
+## Two listed symbols in one function: a warning for each, dlsym's first,
+## each with its one line (lld separates a diagnostic of several lines from
+## the next with an empty line).
+# DEFINE: %{two} = FileCheck %s --check-prefixes=MSG,TWO %{dlsym} %{only}
+# TWO-NEXT:  {{^}}>>> referenced by [[REF]]:(main){{$}}
+# TWO-EMPTY:
+# TWO-NEXT:  {{^}}msil-ld: [[KIND]]: native function 'dlvsym' (libc.so.6) returns native function pointers; a call through one skips the transition to native code, which is not supported for MSIL yet; declare the function it looks up and call it directly{{$}}
+# TWO-NEXT:  {{^}}>>> referenced by [[REF]]:(main){{$}}
+# RUN: llc -filetype=obj two.ll -o two.o
+# RUN: llvm-as two.ll -o two.bc
+# RUN: msil-ld two.o libc.so.6 -o two.exe 2>&1 | %{two} -DKIND=warning -DREF=two.o
+# RUN: llvm-cil-dump two.exe > two.txt
+# RUN: %{dump} %{dlsym} --input-file=two.txt
+# RUN: %{dump} %{dlvsym} --input-file=two.txt
+# RUN: not msil-ld --fatal-warnings two.o libc.so.6 -o fatal/two.exe 2>&1 | %{two} -DKIND=error -DREF=two.o
+# RUN: msil-ld two.bc libc.so.6 -o two-lto.exe 2>&1 | %{two} -DKIND=warning -DREF=two.bc
+# RUN: llvm-cil-dump two-lto.exe > two-lto.txt
+# RUN: %{dump} %{dlsym} --input-file=two-lto.txt
+# RUN: %{dump} %{dlvsym} --input-file=two-lto.txt
+# RUN: not msil-ld --fatal-warnings two.bc libc.so.6 -o fatal/two-lto.exe 2>&1 | %{two} -DKIND=error -DREF=two.bc
+# RUN: msil-ld --lto-emit-asm two.bc libc.so.6 -o two.il 2>&1 | %{two} -DKIND=warning -DREF=two.bc
+# RUN: %{asm} %{dlsym} --input-file=two.il
+# RUN: %{asm} %{dlvsym} --input-file=two.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm two.bc libc.so.6 -o fatal/two.il 2>&1 \
+# RUN:   | %{two} -DKIND=error -DREF=two.bc
+
+## Two symbols that bind to one listed entry, libc.so.6's dlsym: main calls
+## my_lookup (import_name("dlsym")), then dlsym itself. A warning for each
+## symbol, in the order main uses them (my_lookup's first), each with its
+## one line; the listing has a P/Invoke for each, the method and its ImplMap
+## row with the entry dlsym (PINV), and so has the text.
+# DEFINE: %{twosyms} = FileCheck %s --check-prefixes=MSG,TWOSYMS %{lookup} %{only}
+# DEFINE: %{pinv} = FileCheck %s --check-prefix=PINV
+# TWOSYMS-NEXT: {{^}}>>> referenced by [[REF]]:(main){{$}}
+# TWOSYMS-EMPTY:
+# TWOSYMS-NEXT: {{^}}msil-ld: [[KIND]]: native function 'dlsym' (libc.so.6) returns native function pointers; a call through one skips the transition to native code, which is not supported for MSIL yet; declare the function it looks up and call it directly{{$}}
+# TWOSYMS-NEXT: {{^}}>>> referenced by [[REF]]:(main){{$}}
+# PINV:         {{^}}  .method '[[NAME]]' native int({{[a-z ,]+}}) flags=0x2093 impl=0x0080{{$}}
+# PINV-NEXT:    {{^}}    .pinvokeimpl '[[MOD]]' entry '[[ENTRY]]' flags=0x0201{{$}}
+# RUN: llc -filetype=obj twosyms.ll -o twosyms.o
+# RUN: llvm-as twosyms.ll -o twosyms.bc
+# RUN: msil-ld twosyms.o libc.so.6 -o twosyms.exe 2>&1 | %{twosyms} -DKIND=warning -DREF=twosyms.o
+# RUN: llvm-cil-dump twosyms.exe > twosyms.txt
+# RUN: %{dump} %{dlsym} --input-file=twosyms.txt
+# RUN: %{pinv} %{lookup} --input-file=twosyms.txt
+# RUN: %{pinv} %{dlsym} --input-file=twosyms.txt
+# RUN: not msil-ld --fatal-warnings twosyms.o libc.so.6 -o fatal/twosyms.exe 2>&1 \
+# RUN:   | %{twosyms} -DKIND=error -DREF=twosyms.o
+# RUN: msil-ld twosyms.bc libc.so.6 -o twosyms-lto.exe 2>&1 | %{twosyms} -DKIND=warning -DREF=twosyms.bc
+# RUN: llvm-cil-dump twosyms-lto.exe > twosyms-lto.txt
+# RUN: %{dump} %{dlsym} --input-file=twosyms-lto.txt
+# RUN: %{pinv} %{lookup} --input-file=twosyms-lto.txt
+# RUN: %{pinv} %{dlsym} --input-file=twosyms-lto.txt
+# RUN: not msil-ld --fatal-warnings twosyms.bc libc.so.6 -o fatal/twosyms-lto.exe 2>&1 \
+# RUN:   | %{twosyms} -DKIND=error -DREF=twosyms.bc
+# RUN: msil-ld --lto-emit-asm twosyms.bc libc.so.6 -o twosyms.il 2>&1 \
+# RUN:   | %{twosyms} -DKIND=warning -DREF=twosyms.bc
+# RUN: %{asm-as} %{lookup} --input-file=twosyms.il
+# RUN: %{asm} %{dlsym} --input-file=twosyms.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm twosyms.bc libc.so.6 -o fatal/twosyms.il 2>&1 \
+# RUN:   | %{twosyms} -DKIND=error -DREF=twosyms.bc
+
+## Only live code is named through objects: uncalled, which nothing calls,
+## calls dlsym too, and --gc-sections (the default) drops it, so the object
+## link names main alone; with --no-gc-sections it stays and is named. The
+## lines of a bitcode file come from its symbol table before LTO, as the
+## error path's do (undefined.test's MANY lines), and name both.
+# DEFINE: %{live} = FileCheck %s --check-prefixes=MSG,LIVE %{dlsym} %{only}
+# LIVE-NEXT: {{^}}>>> referenced by [[REF]]:(main){{$}}
+# LIVE-NEXT: {{^}}>>> referenced by [[REF]]:(uncalled){{$}}
+# RUN: llc -filetype=obj live.ll -o live.o
+# RUN: llvm-as live.ll -o live.bc
+# RUN: msil-ld live.o libc.so.6 -o live.exe 2>&1 | %{warn} %{dlsym} -DREF=live.o -DFN=main
+# RUN: llvm-cil-dump live.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings live.o libc.so.6 -o fatal/live.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=live.o -DFN=main
+# RUN: msil-ld --no-gc-sections live.o libc.so.6 -o live-kept.exe 2>&1 | %{live} -DKIND=warning -DREF=live.o
+# RUN: llvm-cil-dump live-kept.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings --no-gc-sections live.o libc.so.6 -o fatal/live-kept.exe 2>&1 \
+# RUN:   | %{live} -DKIND=error -DREF=live.o
+# RUN: msil-ld live.bc libc.so.6 -o live-lto.exe 2>&1 | %{live} -DKIND=warning -DREF=live.bc
+# RUN: llvm-cil-dump live-lto.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings live.bc libc.so.6 -o fatal/live-lto.exe 2>&1 \
+# RUN:   | %{live} -DKIND=error -DREF=live.bc
+# RUN: msil-ld --lto-emit-asm live.bc libc.so.6 -o live.il 2>&1 | %{live} -DKIND=warning -DREF=live.bc
+# RUN: %{asm} %{dlsym} --input-file=live.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm live.bc libc.so.6 -o fatal/live.il 2>&1 \
+# RUN:   | %{live} -DKIND=error -DREF=live.bc
+
+## The program's own archive: main calls f2, which libf.a (an object) or
+## libfb.a (a bitcode file) holds.
+# RUN: llc -filetype=obj arc.ll -o arc.o
+# RUN: llvm-as arc.ll -o arc.bc
+# RUN: llvm-ar rcs libf.a f2.o
+# RUN: llvm-ar rcs libfb.a f2.bc
+# RUN: msil-ld arc.o libf.a libc.so.6 -o arc.exe 2>&1 | %{warn} %{dlsym} -DREF='libf.a(f2.o)' -DFN=f2
+# RUN: llvm-cil-dump arc.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings arc.o libf.a libc.so.6 -o fatal/arc.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF='libf.a(f2.o)' -DFN=f2
+# RUN: msil-ld arc.bc libfb.a libc.so.6 -o arc-lto.exe 2>&1 | %{warn} %{dlsym} -DREF='libfb.a(f2.bc)' -DFN=f2
+# RUN: llvm-cil-dump arc-lto.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings arc.bc libfb.a libc.so.6 -o fatal/arc-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF='libfb.a(f2.bc)' -DFN=f2
+# RUN: msil-ld --lto-emit-asm arc.bc libfb.a libc.so.6 -o arc.il 2>&1 \
+# RUN:   | %{warn} %{dlsym} -DREF='libfb.a(f2.bc)' -DFN=f2
+# RUN: %{asm} %{dlsym} --input-file=arc.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm arc.bc libfb.a libc.so.6 -o fatal/arc.il 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF='libfb.a(f2.bc)' -DFN=f2
+
+## (5) The library warns; the program that calls its export does not.
+# RUN: llc -filetype=obj shlib.ll -o shlib.o
+# RUN: llc -filetype=obj shprog.ll -o shprog.o
+# RUN: msil-ld -shared shlib.o libc.so.6 -o shlib.dll 2>&1 | %{warn} %{dlsym} -DREF=shlib.o -DFN=call_getpid
+# RUN: llvm-cil-dump shlib.dll | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings -shared shlib.o libc.so.6 -o fatal/shlib.dll 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=shlib.o -DFN=call_getpid
+# RUN: msil-ld shprog.o shlib.dll libc.so.6 -o shprog.exe 2>&1 | count 0
+# RUN: llvm-cil-dump shprog.exe | FileCheck %s --check-prefix=SHPROG --implicit-check-not=pinvokeimpl
+# SHPROG: {{^}}    L{{[0-9]+}}: call int32() [shlib]shlib::'call_getpid'{{$}}
+
+## (6) A function that nothing calls and a declaration that nothing
+## references: no warning and no P/Invoke, until --no-gc-sections keeps the
+## function.
+# MAIN:     {{^}}  .method 'main' int32() flags=0x0016 impl=0x0000{{$}}
+# MAIN-ASM: {{^}}.method public static int32 'main'() cil managed{{$}}
+# RUN: llc -filetype=obj dead.ll -o dead.o
+# RUN: llvm-as dead.ll -o dead.bc
+# RUN: msil-ld dead.o libc.so.6 -o dead.exe 2>&1 | count 0
+# RUN: llvm-cil-dump dead.exe | FileCheck %s --check-prefix=MAIN --implicit-check-not=pinvokeimpl
+# RUN: msil-ld dead.bc libc.so.6 -o dead-lto.exe 2>&1 | count 0
+# RUN: llvm-cil-dump dead-lto.exe | FileCheck %s --check-prefix=MAIN --implicit-check-not=pinvokeimpl
+# RUN: msil-ld --lto-emit-asm dead.bc libc.so.6 -o dead.il 2>&1 | count 0
+# RUN: FileCheck %s --check-prefix=MAIN-ASM --implicit-check-not=pinvokeimpl --input-file=dead.il
+# RUN: msil-ld --no-gc-sections dead.o libc.so.6 -o kept.exe 2>&1 | %{warn} %{dlsym} -DREF=dead.o -DFN=unused
+# RUN: llvm-cil-dump kept.exe | %{dump} %{dlsym}
+# RUN: not msil-ld --fatal-warnings --no-gc-sections dead.o libc.so.6 -o fatal/kept.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=dead.o -DFN=unused
+
+## The text link above loses dead.bc's declarations before the import
+## analysis. At --lto-O0 the merged module still holds bodies that the
+## output never holds, with calls of listed functions: pick, a discardable
+## copy that nothing calls, which calls GetProcAddress (disc) or the
+## explicit import find_fn (disc-exp) and which the analysis drops as code
+## generation does (D26), and pick's available_externally body, which calls
+## dlsym (avail). Their declarations stay quiet, and no output has pick or a
+## P/Invoke. llvm-as writes no module summary: with one, as clang -flto
+## writes it, LTO's liveness analysis would remove the copy first
+## (lto-o0-discardable.test).
+# DEFINE: %{gone} = FileCheck %s --check-prefix=MAIN --implicit-check-not=pinvokeimpl --implicit-check-not=pick
+# DEFINE: %{gone-asm} = FileCheck %s --check-prefix=MAIN-ASM --implicit-check-not=pinvokeimpl --implicit-check-not=pick
+# RUN: llc -filetype=obj disc.ll -o disc.o
+# RUN: llc -filetype=obj disc-exp.ll -o disc-exp.o
+# RUN: llc -filetype=obj avail.ll -o avail.o
+# RUN: llvm-as disc.ll -o disc.bc
+# RUN: llvm-as disc-exp.ll -o disc-exp.bc
+# RUN: llvm-as avail.ll -o avail.bc
+# RUN: msil-ld disc.o kernel32.lib -o disc.exe 2>&1 | count 0
+# RUN: llvm-cil-dump disc.exe | %{gone}
+# RUN: msil-ld --lto-O0 disc.bc kernel32.lib -o disc-lto.exe 2>&1 | count 0
+# RUN: llvm-cil-dump disc-lto.exe | %{gone}
+# RUN: msil-ld --lto-O0 --lto-emit-asm disc.bc kernel32.lib -o disc.il 2>&1 | count 0
+# RUN: %{gone-asm} --input-file=disc.il
+# RUN: msil-ld disc-exp.o -o disc-exp.exe 2>&1 | count 0
+# RUN: llvm-cil-dump disc-exp.exe | %{gone}
+# RUN: msil-ld --lto-O0 disc-exp.bc -o disc-exp-lto.exe 2>&1 | count 0
+# RUN: llvm-cil-dump disc-exp-lto.exe | %{gone}
+# RUN: msil-ld --lto-O0 --lto-emit-asm disc-exp.bc -o disc-exp.il 2>&1 | count 0
+# RUN: %{gone-asm} --input-file=disc-exp.il
+# RUN: msil-ld avail.o libc.so.6 -o avail.exe 2>&1 | count 0
+# RUN: llvm-cil-dump avail.exe | %{gone}
+# RUN: msil-ld --lto-O0 avail.bc libc.so.6 -o avail-lto.exe 2>&1 | count 0
+# RUN: llvm-cil-dump avail-lto.exe | %{gone}
+# RUN: msil-ld --lto-O0 --lto-emit-asm avail.bc libc.so.6 -o avail.il 2>&1 | count 0
+# RUN: %{gone-asm} --input-file=avail.il
+
+## The program's own dlsym: a method of its own, no P/Invoke, no warning.
+# DEF:     {{^}}  .method 'dlsym' native int(native int, native int) flags=0x{{[0-9A-F]+}} impl=0x0000{{$}}
+# DEF-ASM: {{^}}.method {{.*}}static native int 'dlsym'(native int, native int) cil managed{{$}}
+# RUN: llc -filetype=obj def.ll -o def.o
+# RUN: llvm-as def.ll -o def.bc
+# RUN: msil-ld def.o libc.so.6 -o def.exe 2>&1 | count 0
+# RUN: llvm-cil-dump def.exe | FileCheck %s --check-prefix=DEF --implicit-check-not=pinvokeimpl
+# RUN: msil-ld def.bc libc.so.6 -o def-lto.exe 2>&1 | count 0
+# RUN: llvm-cil-dump def-lto.exe | FileCheck %s --check-prefix=DEF --implicit-check-not=pinvokeimpl
+# RUN: msil-ld --lto-emit-asm def.bc libc.so.6 -o def.il 2>&1 | count 0
+# RUN: FileCheck %s --check-prefix=DEF-ASM --implicit-check-not=pinvokeimpl --input-file=def.il
+
+## Native data imports: the helper and its own two P/Invokes, no warning.
+# HELPER-DAG:     {{^}}  .method '<msil>dataimport' native int(string, string) flags=0x{{[0-9A-F]+}} impl=0x0000{{$}}
+# HELPER-DAG:     {{^}}    .pinvokeimpl '[[MOD]]' entry '[[LOAD]]' flags=0x0201{{$}}
+# HELPER-DAG:     {{^}}    .pinvokeimpl '[[MOD]]' entry '[[FIND]]' flags=0x0201{{$}}
+# HELPER-ASM-DAG: {{^}}.method {{.*}}pinvokeimpl("[[MOD]]" nomangle cdecl) native int '[[LOAD]]'(
+# HELPER-ASM-DAG: {{^}}.method {{.*}}pinvokeimpl("[[MOD]]" nomangle cdecl) native int '[[FIND]]'(
+# DEFINE: %{lnx} = -DMOD=libc.so.6 -DLOAD=dlopen -DFIND=dlsym
+# DEFINE: %{win} = -DMOD=kernel32.dll -DLOAD=LoadLibraryW -DFIND=GetProcAddress
+# RUN: llc -filetype=obj data-lnx.ll -o data-lnx.o
+# RUN: llvm-as data-lnx.ll -o data-lnx.bc
+# RUN: msil-ld data-lnx.o libc.so.6 -o data-lnx.exe 2>&1 | count 0
+# RUN: llvm-cil-dump data-lnx.exe | FileCheck %s --check-prefix=HELPER %{lnx}
+# RUN: msil-ld data-lnx.bc libc.so.6 -o data-lnx-lto.exe 2>&1 | count 0
+# RUN: llvm-cil-dump data-lnx-lto.exe | FileCheck %s --check-prefix=HELPER %{lnx}
+# RUN: msil-ld --lto-emit-asm data-lnx.bc libc.so.6 -o data-lnx.il 2>&1 | count 0
+# RUN: FileCheck %s --check-prefix=HELPER-ASM %{lnx} --input-file=data-lnx.il
+# RUN: llc -filetype=obj data-win.ll -o data-win.o
+# RUN: llvm-as data-win.ll -o data-win.bc
+# RUN: msil-ld data-win.o data.lib kernel32.lib -o data-win.exe 2>&1 | count 0
+# RUN: llvm-cil-dump data-win.exe | FileCheck %s --check-prefix=HELPER %{win}
+# RUN: msil-ld data-win.bc data.lib kernel32.lib -o data-win-lto.exe 2>&1 | count 0
+# RUN: llvm-cil-dump data-win-lto.exe | FileCheck %s --check-prefix=HELPER %{win}
+# RUN: msil-ld --lto-emit-asm data-win.bc data.lib kernel32.lib -o data-win.il 2>&1 | count 0
+# RUN: FileCheck %s --check-prefix=HELPER-ASM %{win} --input-file=data-win.il
+
+## The helper adds no reference of its own: a program that imports native
+## data and calls dlsym or GetProcAddress itself warns once, for its call.
+# RUN: llc -filetype=obj both-lnx.ll -o both-lnx.o
+# RUN: llvm-as both-lnx.ll -o both-lnx.bc
+# RUN: msil-ld both-lnx.o libc.so.6 -o both-lnx.exe 2>&1 | %{warn} %{dlsym} -DREF=both-lnx.o -DFN=main
+# RUN: llvm-cil-dump both-lnx.exe > both-lnx.txt
+# RUN: %{dump} %{dlsym} --input-file=both-lnx.txt
+# RUN: FileCheck %s --check-prefix=HELPER %{lnx} --input-file=both-lnx.txt
+# RUN: not msil-ld --fatal-warnings both-lnx.o libc.so.6 -o fatal/both-lnx.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=both-lnx.o -DFN=main
+# RUN: msil-ld both-lnx.bc libc.so.6 -o both-lnx-lto.exe 2>&1 | %{warn} %{dlsym} -DREF=both-lnx.bc -DFN=main
+# RUN: llvm-cil-dump both-lnx-lto.exe > both-lnx-lto.txt
+# RUN: %{dump} %{dlsym} --input-file=both-lnx-lto.txt
+# RUN: FileCheck %s --check-prefix=HELPER %{lnx} --input-file=both-lnx-lto.txt
+# RUN: not msil-ld --fatal-warnings both-lnx.bc libc.so.6 -o fatal/both-lnx-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=both-lnx.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm both-lnx.bc libc.so.6 -o both-lnx.il 2>&1 \
+# RUN:   | %{warn} %{dlsym} -DREF=both-lnx.bc -DFN=main
+# RUN: %{asm} %{dlsym} --input-file=both-lnx.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm both-lnx.bc libc.so.6 -o fatal/both-lnx.il 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=both-lnx.bc -DFN=main
+## Today both-win.exe and both-win-lto.exe each have two
+## <Module>::GetProcAddress MethodDefs with one signature: the program's
+## P/Invoke (KERNEL32.dll, as kernel32.def and real import libraries spell
+## the module) and the helper's own (kernel32.dll), a duplicate that
+## ECMA-335 II.22.26 forbids (PEVerify /md: VLDTR_E_MD_DUP). It predates
+## FX-4 (msil-ld wrote the same bytes before FX-4), and FX-4 changes no
+## byte; a later fix of the helper's P/Invokes may change these lines.
+# RUN: llc -filetype=obj both-win.ll -o both-win.o
+# RUN: llvm-as both-win.ll -o both-win.bc
+# RUN: msil-ld both-win.o data.lib kernel32.lib -o both-win.exe 2>&1 | %{warn} %{gpa} -DREF=both-win.o -DFN=main
+# RUN: llvm-cil-dump both-win.exe > both-win.txt
+# RUN: %{dump} %{gpa} --input-file=both-win.txt
+# RUN: FileCheck %s --check-prefix=HELPER %{win} --input-file=both-win.txt
+# RUN: not msil-ld --fatal-warnings both-win.o data.lib kernel32.lib -o fatal/both-win.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=both-win.o -DFN=main
+# RUN: msil-ld both-win.bc data.lib kernel32.lib -o both-win-lto.exe 2>&1 \
+# RUN:   | %{warn} %{gpa} -DREF=both-win.bc -DFN=main
+# RUN: llvm-cil-dump both-win-lto.exe > both-win-lto.txt
+# RUN: %{dump} %{gpa} --input-file=both-win-lto.txt
+# RUN: FileCheck %s --check-prefix=HELPER %{win} --input-file=both-win-lto.txt
+# RUN: not msil-ld --fatal-warnings both-win.bc data.lib kernel32.lib -o fatal/both-win-lto.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=both-win.bc -DFN=main
+# RUN: msil-ld --lto-emit-asm both-win.bc data.lib kernel32.lib -o both-win.il 2>&1 \
+# RUN:   | %{warn} %{gpa} -DREF=both-win.bc -DFN=main
+# RUN: %{asm} %{gpa} --input-file=both-win.il
+# RUN: not msil-ld --fatal-warnings --lto-emit-asm both-win.bc data.lib kernel32.lib -o fatal/both-win.il 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=both-win.bc -DFN=main
+
+## msil64-unknown-dotnet: the undefined-symbol error alone.
+# DOTNET:      {{^}}msil-ld: error: undefined symbol: dlsym{{$}}
+# DOTNET-NEXT: {{^}}>>> a C library function; link the managed C library c.dll (-lc){{$}}
+# DOTNET-NEXT: {{^}}>>> referenced by [[REF]]:(main){{$}}
+# RUN: llc -filetype=obj dotnet.ll -o dotnet.o
+# RUN: llvm-as dotnet.ll -o dotnet.bc
+# RUN: not msil-ld dotnet.o -o dotnet.exe 2>&1 | FileCheck %s --check-prefix=DOTNET -DREF=dotnet.o %{only}
+# RUN: not msil-ld dotnet.bc -o dotnet-lto.exe 2>&1 | FileCheck %s --check-prefix=DOTNET -DREF=dotnet.bc %{only}
+# RUN: not msil-ld --lto-emit-asm dotnet.bc -o dotnet.il 2>&1 \
+# RUN:   | FileCheck %s --check-prefix=DOTNET -DREF=dotnet.bc %{only}
+
+## (7) The six other host triples, through objects.
+# DEFINE: %{musl} = -DNAME=dlsym -DMOD=libc.so -DENTRY=dlsym
+# RUN: llc -mtriple=x86_64-w64-windows-gnu-msil -filetype=obj gpa.ll -o gpa-gnu.o
+# RUN: msil-ld gpa-gnu.o libkernel32.a -o gpa-gnu.exe 2>&1 | %{warn} %{gpa} -DREF=gpa-gnu.o -DFN=main
+# RUN: llvm-cil-dump gpa-gnu.exe | %{dump} %{gpa} --check-prefix=MACHINE -DMACHINE=0x8664
+# RUN: not msil-ld --fatal-warnings gpa-gnu.o libkernel32.a -o fatal/gpa-gnu.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa-gnu.o -DFN=main
+# RUN: llc -mtriple=x86_64-unknown-linux-musl-msil -filetype=obj dls.ll -o dls-musl.o
+# RUN: msil-ld dls-musl.o musl/libc.so -o dls-musl.exe 2>&1 | %{warn} %{musl} -DREF=dls-musl.o -DFN=main
+# RUN: llvm-cil-dump dls-musl.exe | %{dump} %{musl} --check-prefix=MACHINE -DMACHINE=0x8664
+# RUN: not msil-ld --fatal-warnings dls-musl.o musl/libc.so -o fatal/dls-musl.exe 2>&1 \
+# RUN:   | %{fatal} %{musl} -DREF=dls-musl.o -DFN=main
+# RUN: llc -mtriple=aarch64-unknown-linux-gnu-msil -filetype=obj dls.ll -o dls-a64.o
+# RUN: msil-ld dls-a64.o a64/libc.so.6 -o dls-a64.exe 2>&1 | %{warn} %{dlsym} -DREF=dls-a64.o -DFN=main
+# RUN: llvm-cil-dump dls-a64.exe | %{dump} %{dlsym} --check-prefix=MACHINE -DMACHINE=0xAA64
+# RUN: not msil-ld --fatal-warnings dls-a64.o a64/libc.so.6 -o fatal/dls-a64.exe 2>&1 \
+# RUN:   | %{fatal} %{dlsym} -DREF=dls-a64.o -DFN=main
+# RUN: llc -mtriple=aarch64-unknown-linux-musl-msil -filetype=obj dls.ll -o dls-a64musl.o
+# RUN: msil-ld dls-a64musl.o a64-musl/libc.so -o dls-a64musl.exe 2>&1 \
+# RUN:   | %{warn} %{musl} -DREF=dls-a64musl.o -DFN=main
+# RUN: llvm-cil-dump dls-a64musl.exe | %{dump} %{musl} --check-prefix=MACHINE -DMACHINE=0xAA64
+# RUN: not msil-ld --fatal-warnings dls-a64musl.o a64-musl/libc.so -o fatal/dls-a64musl.exe 2>&1 \
+# RUN:   | %{fatal} %{musl} -DREF=dls-a64musl.o -DFN=main
+# RUN: llc -mtriple=aarch64-pc-windows-msvc-msil -filetype=obj gpa.ll -o gpa-a64.o
+# RUN: msil-ld gpa-a64.o arm64/kernel32.lib -o gpa-a64.exe 2>&1 | %{warn} %{gpa} -DREF=gpa-a64.o -DFN=main
+# RUN: llvm-cil-dump gpa-a64.exe | %{dump} %{gpa} --check-prefix=MACHINE -DMACHINE=0xAA64
+# RUN: not msil-ld --fatal-warnings gpa-a64.o arm64/kernel32.lib -o fatal/gpa-a64.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa-a64.o -DFN=main
+# RUN: llc -mtriple=aarch64-w64-windows-gnu-msil -filetype=obj gpa.ll -o gpa-a64gnu.o
+# RUN: msil-ld gpa-a64gnu.o arm64/libkernel32.a -o gpa-a64gnu.exe 2>&1 \
+# RUN:   | %{warn} %{gpa} -DREF=gpa-a64gnu.o -DFN=main
+# RUN: llvm-cil-dump gpa-a64gnu.exe | %{dump} %{gpa} --check-prefix=MACHINE -DMACHINE=0xAA64
+# RUN: not msil-ld --fatal-warnings gpa-a64gnu.o arm64/libkernel32.a -o fatal/gpa-a64gnu.exe 2>&1 \
+# RUN:   | %{fatal} %{gpa} -DREF=gpa-a64gnu.o -DFN=main
+
+## No --fatal-warnings link wrote anything.
+# RUN: ls fatal | count 0
+
+#--- kernel32.def
+LIBRARY KERNEL32.dll
+EXPORTS
+  GetModuleHandleA
+  GetProcAddress
+  GetTickCount
+
+#--- data.def
+LIBRARY mydata.dll
+EXPORTS
+  bar DATA
+
+#--- alias.yaml
+## An oldnames.lib-style member, a weak external with
+## IMAGE_WEAK_EXTERN_SEARCH_ALIAS: find_proc -> GetProcAddress. llvm-lib
+## rejects its machine, so llvm-ar archives it.
+--- !COFF
+header:
+  Machine:         IMAGE_FILE_MACHINE_UNKNOWN
+  Characteristics: [  ]
+sections:        []
+symbols:
+  - Name:            GetProcAddress
+    Value:           0
+    SectionNumber:   0
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_NULL
+    StorageClass:    IMAGE_SYM_CLASS_EXTERNAL
+  - Name:            find_proc
+    Value:           0
+    SectionNumber:   0
+    SimpleType:      IMAGE_SYM_TYPE_NULL
+    ComplexType:     IMAGE_SYM_DTYPE_NULL
+    StorageClass:    IMAGE_SYM_CLASS_WEAK_EXTERNAL
+    WeakExternal:
+      TagIndex:        0
+      Characteristics: IMAGE_WEAK_EXTERN_SEARCH_ALIAS
+
+#--- libc.yaml
+## The C library stand-ins: the dynamic loader's functions and a variable.
+## -D MACHINE=EM_AARCH64 for aarch64.
+--- !ELF
+FileHeader:
+  Class:   ELFCLASS64
+  Data:    ELFDATA2LSB
+  Type:    ET_REL
+  Machine: [[MACHINE=EM_X86_64]]
+Sections:
+  - Name:  .text
+    Type:  SHT_PROGBITS
+    Flags: [ SHF_ALLOC, SHF_EXECINSTR ]
+    Size:  0x18
+  - Name:  .data
+    Type:  SHT_PROGBITS
+    Flags: [ SHF_ALLOC, SHF_WRITE ]
+    Size:  0x8
+Symbols:
+  - { Name: dlopen,  Type: STT_FUNC,   Section: .text, Binding: STB_GLOBAL, Value: 0x00, Size: 8 }
+  - { Name: dlsym,   Type: STT_FUNC,   Section: .text, Binding: STB_GLOBAL, Value: 0x08, Size: 8 }
+  - { Name: dlvsym,  Type: STT_FUNC,   Section: .text, Binding: STB_GLOBAL, Value: 0x10, Size: 8 }
+  - { Name: environ, Type: STT_OBJECT, Section: .data, Binding: STB_GLOBAL, Value: 0x00, Size: 8 }
+
+#--- libc.map
+GLIBC_2.2.5 { global: environ; };
+GLIBC_2.34 { global: dlopen; dlsym; dlvsym; } GLIBC_2.2.5;
+
+#--- xlibc.yaml
+## A second libc.so.6 stand-in, unversioned, which also defines qsort, a
+## function of the callback list, and strtold, a 'long double' function.
+--- !ELF
+FileHeader:
+  Class:   ELFCLASS64
+  Data:    ELFDATA2LSB
+  Type:    ET_REL
+  Machine: EM_X86_64
+Sections:
+  - Name:  .text
+    Type:  SHT_PROGBITS
+    Flags: [ SHF_ALLOC, SHF_EXECINSTR ]
+    Size:  0x20
+Symbols:
+  - { Name: dlopen,  Type: STT_FUNC, Section: .text, Binding: STB_GLOBAL, Value: 0x00, Size: 8 }
+  - { Name: dlsym,   Type: STT_FUNC, Section: .text, Binding: STB_GLOBAL, Value: 0x08, Size: 8 }
+  - { Name: qsort,   Type: STT_FUNC, Section: .text, Binding: STB_GLOBAL, Value: 0x10, Size: 8 }
+  - { Name: strtold, Type: STT_FUNC, Section: .text, Binding: STB_GLOBAL, Value: 0x18, Size: 8 }
+
+#--- gpa.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; int (*f)(void) = (int (*)(void))GetProcAddress(
+;;     GetModuleHandleA("kernel32.dll"), "GetTickCount");
+;; return f();
+@kernel32 = private constant [13 x i8] c"kernel32.dll\00"
+@tick = private constant [13 x i8] c"GetTickCount\00"
+
+define i32 @main() {
+  %h = call ptr @GetModuleHandleA(ptr @kernel32)
+  %f = call ptr @GetProcAddress(ptr %h, ptr @tick)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @GetModuleHandleA(ptr)
+declare ptr @GetProcAddress(ptr, ptr)
+
+#--- gpa-imp.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; gpa.ll with the declarations of <windows.h>, whose WINBASEAPI is
+;; __declspec(dllimport).
+@kernel32 = private constant [13 x i8] c"kernel32.dll\00"
+@tick = private constant [13 x i8] c"GetTickCount\00"
+
+define i32 @main() {
+  %h = call ptr @GetModuleHandleA(ptr @kernel32)
+  %f = call ptr @GetProcAddress(ptr %h, ptr @tick)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare dllimport ptr @GetModuleHandleA(ptr)
+declare dllimport ptr @GetProcAddress(ptr, ptr)
+
+#--- dls.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; int (*f)(void) = (int (*)(void))dlsym(dlopen(NULL, RTLD_NOW), "getpid");
+;; return f();
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %f = call ptr @dlsym(ptr %h, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @dlsym(ptr, ptr)
+
+#--- dlv.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; int (*f)(void) = (int (*)(void))dlvsym(dlopen(NULL, RTLD_NOW), "getpid",
+;;     "GLIBC_2.2.5");
+;; return f();
+@name = private constant [7 x i8] c"getpid\00"
+@version = private constant [12 x i8] c"GLIBC_2.2.5\00"
+
+define i32 @main() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %f = call ptr @dlvsym(ptr %h, ptr @name, ptr @version)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @dlvsym(ptr, ptr, ptr)
+
+#--- addr.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; No call names dlsym: its address is in the table loaders, main calls it
+;; through the table and then calls the result. The volatile load keeps the
+;; table, and its reference to dlsym, through LTO.
+@name = private constant [7 x i8] c"getpid\00"
+@loaders = global [1 x ptr] [ptr @dlsym]
+
+define i32 @main() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %lookup = load volatile ptr, ptr @loaders
+  %f = call ptr %lookup(ptr %h, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @dlsym(ptr, ptr)
+
+#--- noproto.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *dlsym(); with no prototype, as K&R C declares it, and only its
+;; address used: the table loaders holds it, and main reads the table.
+@loaders = global [1 x ptr] [ptr @dlsym]
+
+define i32 @main() {
+  %p = load volatile ptr, ptr @loaders
+  %c = icmp ne ptr %p, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+declare ptr @dlsym(...) #0
+
+attributes #0 = { "no-prototype" }
+
+#--- vaddr.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *dlsym(void *, const char *, ...); declared variadic, and only its
+;; address used: the table loaders holds it, and main reads the table.
+@loaders = global [1 x ptr] [ptr @dlsym]
+
+define i32 @main() {
+  %p = load volatile ptr, ptr @loaders
+  %c = icmp ne ptr %p, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ...)
+
+#--- xvaddr.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; vaddr.ll's dlsym with __attribute__((import_module("libc.so.6"))): an
+;; explicit import.
+@loaders = global [1 x ptr] [ptr @dlsym]
+
+define i32 @main() {
+  %p = load volatile ptr, ptr @loaders
+  %c = icmp ne ptr %p, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ...) #0
+
+attributes #0 = { "msil-import-module"="libc.so.6" }
+
+#--- vcall.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *dlsym(void *, const char *, ...); declared variadic and called, and
+;; then its result.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %f = call ptr (ptr, ...) @dlsym(ptr %h, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @dlsym(ptr, ...)
+
+#--- cb.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *dlsym(void *, const char *) __attribute__((import_name("qsort")));
+;; qsort is a function of the callback list.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  %c = icmp ne ptr %f, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr) #0
+
+attributes #0 = { "msil-import-name"="qsort" }
+
+#--- ldbl.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *dlsym(void *, const char *) __attribute__((import_name("strtold")));
+;; strtold returns a 'long double'.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  %c = icmp ne ptr %f, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr) #0
+
+attributes #0 = { "msil-import-name"="strtold" }
+
+#--- entry.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *my_lookup(void *, const char *) __attribute__((import_name("dlsym")));
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %f = call ptr @my_lookup(ptr %h, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @my_lookup(ptr, ptr) #0
+
+attributes #0 = { "msil-import-name"="dlsym" }
+
+#--- explicit.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; void *get_module(const char *) __attribute__((
+;;     import_module("kernel32.dll"), import_name("GetModuleHandleA")));
+;; void *get_proc(void *, const char *) __attribute__((
+;;     import_module("kernel32.dll"), import_name("GetProcAddress")));
+@kernel32 = private constant [13 x i8] c"kernel32.dll\00"
+@tick = private constant [13 x i8] c"GetTickCount\00"
+
+define i32 @main() {
+  %h = call ptr @get_module(ptr @kernel32)
+  %f = call ptr @get_proc(ptr %h, ptr @tick)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @get_module(ptr) #0
+declare ptr @get_proc(ptr, ptr) #1
+
+attributes #0 = { "msil-import-module"="kernel32.dll" "msil-import-name"="GetModuleHandleA" }
+attributes #1 = { "msil-import-module"="kernel32.dll" "msil-import-name"="GetProcAddress" }
+
+#--- explicit-name.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; GetModuleHandleA and GetProcAddress, each declared with
+;; __attribute__((import_module("kernel32.dll"))) and no import_name.
+@kernel32 = private constant [13 x i8] c"kernel32.dll\00"
+@tick = private constant [13 x i8] c"GetTickCount\00"
+
+define i32 @main() {
+  %h = call ptr @GetModuleHandleA(ptr @kernel32)
+  %f = call ptr @GetProcAddress(ptr %h, ptr @tick)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @GetModuleHandleA(ptr) #0
+declare ptr @GetProcAddress(ptr, ptr) #0
+
+attributes #0 = { "msil-import-module"="kernel32.dll" }
+
+#--- alias.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; find_proc, which aliases.lib's weak alias resolves to GetProcAddress.
+@kernel32 = private constant [13 x i8] c"kernel32.dll\00"
+@tick = private constant [13 x i8] c"GetTickCount\00"
+
+define i32 @main() {
+  %h = call ptr @GetModuleHandleA(ptr @kernel32)
+  %f = call ptr @find_proc(ptr %h, ptr @tick)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @GetModuleHandleA(ptr)
+declare ptr @find_proc(ptr, ptr)
+
+#--- nameonly.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *dlsym(const char *, int) __attribute__((import_name("dlopen")));
+;; return dlsym(NULL, RTLD_NOW) != NULL;
+;; The symbol name dlsym is listed; the import name dlopen, its entry, is not.
+define i32 @main() {
+  %h = call ptr @dlsym(ptr null, i32 2)
+  %c = icmp ne ptr %h, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, i32) #0
+
+attributes #0 = { "msil-import-name"="dlopen" }
+
+#--- nameonly-exp.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; nameonly.ll's dlsym with import_module("libc.so.6") too: an explicit
+;; import of dlopen.
+define i32 @main() {
+  %h = call ptr @dlsym(ptr null, i32 2)
+  %c = icmp ne ptr %h, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, i32) #0
+
+attributes #0 = { "msil-import-module"="libc.so.6" "msil-import-name"="dlopen" }
+
+#--- pair.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; main calls dlsym, and so does f2 in another input.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %a = call ptr @dlsym(ptr null, ptr @name)
+  %b = call ptr @f2()
+  %x = call i32 %a()
+  %y = call i32 %b()
+  %r = add i32 %x, %y
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr)
+declare ptr @f2()
+
+#--- quad.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; main calls dlsym, and so do f2, f3 and f4, each in an input of its own.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %a = call ptr @dlsym(ptr null, ptr @name)
+  %b = call ptr @f2()
+  %c = call ptr @f3()
+  %d = call ptr @f4()
+  %w = call i32 %a()
+  %x = call i32 %b()
+  %y = call i32 %c()
+  %z = call i32 %d()
+  %s1 = add i32 %w, %x
+  %s2 = add i32 %s1, %y
+  %r = add i32 %s2, %z
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr)
+declare ptr @f2()
+declare ptr @f3()
+declare ptr @f4()
+
+#--- f2.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+@name = private constant [7 x i8] c"getpid\00"
+
+define ptr @f2() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  ret ptr %f
+}
+
+declare ptr @dlsym(ptr, ptr)
+
+#--- f3.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+@name = private constant [7 x i8] c"getpid\00"
+
+define ptr @f3() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  ret ptr %f
+}
+
+declare ptr @dlsym(ptr, ptr)
+
+#--- f4.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+@name = private constant [7 x i8] c"getpid\00"
+
+define ptr @f4() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  ret ptr %f
+}
+
+declare ptr @dlsym(ptr, ptr)
+
+#--- two.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *h = dlopen(NULL, RTLD_NOW);
+;; int (*f)(void) = (int (*)(void))dlsym(h, "getpid");
+;; int (*g)(void) = (int (*)(void))dlvsym(h, "getpid", "GLIBC_2.2.5");
+;; return f() + g();
+@name = private constant [7 x i8] c"getpid\00"
+@version = private constant [12 x i8] c"GLIBC_2.2.5\00"
+
+define i32 @main() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %p = call ptr @dlsym(ptr %h, ptr @name)
+  %q = call ptr @dlvsym(ptr %h, ptr @name, ptr @version)
+  %a = call i32 %p()
+  %b = call i32 %q()
+  %r = add i32 %a, %b
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @dlsym(ptr, ptr)
+declare ptr @dlvsym(ptr, ptr, ptr)
+
+#--- twosyms.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; void *my_lookup(void *, const char *) __attribute__((import_name("dlsym")));
+;; void *h = dlopen(NULL, RTLD_NOW);
+;; int (*f)(void) = (int (*)(void))my_lookup(h, "getpid");
+;; int (*g)(void) = (int (*)(void))dlsym(h, "getpid");
+;; return f() + g();
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %p = call ptr @my_lookup(ptr %h, ptr @name)
+  %q = call ptr @dlsym(ptr %h, ptr @name)
+  %a = call i32 %p()
+  %b = call i32 %q()
+  %r = add i32 %a, %b
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @my_lookup(ptr, ptr) #0
+declare ptr @dlsym(ptr, ptr)
+
+attributes #0 = { "msil-import-name"="dlsym" }
+
+#--- live.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; main calls dlsym and then its result, and so does uncalled, which nothing
+;; calls.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+define i32 @uncalled() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr)
+
+#--- arc.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; main does not call dlsym; f2, from the archive, does.
+define i32 @main() {
+  %f = call ptr @f2()
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @f2()
+
+#--- shlib.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; The library's export call_getpid calls getpid through dlsym's result.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @call_getpid() {
+  %h = call ptr @dlopen(ptr null, i32 2)
+  %f = call ptr @dlsym(ptr %h, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlopen(ptr, i32)
+declare ptr @dlsym(ptr, ptr)
+
+#--- shprog.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+define i32 @main() {
+  %r = call i32 @call_getpid()
+  ret i32 %r
+}
+
+declare i32 @call_getpid()
+
+#--- dead.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; Nothing calls unused, and nothing references dlvsym.
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  ret i32 0
+}
+
+define i32 @unused() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr)
+declare ptr @dlvsym(ptr, ptr, ptr)
+
+#--- disc.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; pick, a discardable copy (linkonce_odr in a COMDAT, as clang emits an
+;; inline function), calls GetProcAddress; nothing calls pick.
+$pick = comdat any
+@tick = private constant [13 x i8] c"GetTickCount\00"
+
+define linkonce_odr dso_local ptr @pick(ptr %h) comdat {
+  %f = call ptr @GetProcAddress(ptr %h, ptr @tick)
+  ret ptr %f
+}
+
+define i32 @main() {
+  ret i32 0
+}
+
+declare ptr @GetProcAddress(ptr, ptr)
+
+#--- disc-exp.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; disc.ll's pick through the explicit import find_fn,
+;; import_module("kernel32.dll") with import_name("GetProcAddress").
+$pick = comdat any
+@tick = private constant [13 x i8] c"GetTickCount\00"
+
+define linkonce_odr dso_local ptr @pick(ptr %h) comdat {
+  %f = call ptr @find_fn(ptr %h, ptr @tick)
+  ret ptr %f
+}
+
+define i32 @main() {
+  ret i32 0
+}
+
+declare ptr @find_fn(ptr, ptr) #0
+
+attributes #0 = { "msil-import-module"="kernel32.dll" "msil-import-name"="GetProcAddress" }
+
+#--- avail.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; pick's available_externally body (a GNU extern inline function's, whose
+;; definition is elsewhere) calls dlsym; nothing calls pick.
+@name = private constant [7 x i8] c"getpid\00"
+
+define available_externally ptr @pick(ptr %h) {
+  %f = call ptr @dlsym(ptr %h, ptr @name)
+  ret ptr %f
+}
+
+define i32 @main() {
+  ret i32 0
+}
+
+declare ptr @dlsym(ptr, ptr)
+
+#--- def.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; The program defines dlsym itself, which binds ahead of libc.so.6's
+;; (objects first, 5.9.6); noinline and optnone keep it through LTO.
+@name = private constant [7 x i8] c"getpid\00"
+
+define ptr @dlsym(ptr %handle, ptr %symbol) noinline optnone {
+  ret ptr null
+}
+
+define i32 @main() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  %c = icmp eq ptr %f, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+#--- data-lnx.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; environ is libc.so.6's data: a native data import.
+@environ = external global ptr
+
+define i32 @main() {
+  %e = load ptr, ptr @environ
+  %c = icmp eq ptr %e, null
+  %r = zext i1 %c to i32
+  ret i32 %r
+}
+
+#--- data-win.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; bar is data.lib's DATA export: a native data import.
+@bar = external global i32
+
+define i32 @main() {
+  %v = load i32, ptr @bar
+  ret i32 %v
+}
+
+#--- both-lnx.ll
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-unknown-linux-gnu-msil"
+
+;; A native data import, environ, and a call of dlsym and of its result.
+@name = private constant [7 x i8] c"getpid\00"
+@environ = external global ptr
+
+define i32 @main() {
+  %e = load ptr, ptr @environ
+  %f = call ptr @dlsym(ptr %e, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr)
+
+#--- both-win.ll
+target datalayout = "e-m:w-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-windows-msvc-msil"
+
+;; A native data import, bar, and a call of GetProcAddress and of its result.
+@tick = private constant [13 x i8] c"GetTickCount\00"
+@bar = external global ptr
+
+define i32 @main() {
+  %h = load ptr, ptr @bar
+  %f = call ptr @GetProcAddress(ptr %h, ptr @tick)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @GetProcAddress(ptr, ptr)
+
+#--- dotnet.ll
+target datalayout = "e-m:e-p:64:64-i64:64-i128:128-n8:16:32:64-S128"
+target triple = "msil64-unknown-dotnet"
+
+;; int (*f)(void) = (int (*)(void))dlsym(RTLD_DEFAULT, "getpid"); return f();
+@name = private constant [7 x i8] c"getpid\00"
+
+define i32 @main() {
+  %f = call ptr @dlsym(ptr null, ptr @name)
+  %r = call i32 %f()
+  ret i32 %r
+}
+
+declare ptr @dlsym(ptr, ptr)
