@@ -677,17 +677,19 @@ How to link against native libraries, with examples, is in GettingStarted.md sec
 - **Resolution order.** Objects and archive members first, by lld/ELF's rules (section 2);
   then the native libraries in command-line order, where the first bindable definition wins
   and two libraries that define one name are no error. A native definition is bound late: it
-  never preempts a definition of the program and never extracts an archive member, so a
-  program's own `malloc` replaces the C library's for the program's code only (native code
-  keeps calling its own). A weak undefined symbol that nothing defines stays null (M12).
-  Anything else is `undefined symbol: <name>`. Since M24 the lazy input `<trailer>` comes
-  between the archives and the native libraries, and four classes of names never bind to a
-  native library (section 2, "Phase 3 foundations (M24)"): compiler-runtime helpers, toolchain
-  helpers (`__msil_*`), the `setjmp` family and, on the Windows triples, `__atomic_*`. Since M25
-  the driver passes the toolchain's helper archive `clang_rt.builtins` after the default
-  libraries, so its members resolve the compiler-runtime helpers and, on the triples whose
-  native `long double` is wider, the native `long double` functions that have a `double`
-  counterpart, before any native library (section 2, "The helper archive (M25)").
+  never preempts a definition of the program and never extracts an archive member, so a program's
+  own `malloc` replaces the C library's for the program's code only (native code keeps calling its
+  own). Memory that crosses between the two heaps corrupts one without a diagnostic, silent with the
+  user's OK until FX-9 adds a warning (item 14 of 'Silent states with the user's OK' in section 2,
+  R-a's entry). A weak undefined symbol that nothing defines stays null (M12). Anything else is
+  `undefined symbol: <name>`. Since M24 the lazy input `<trailer>` comes between the archives and
+  the native libraries, and four classes of names never bind to a native library (section 2, "Phase
+  3 foundations (M24)"): compiler-runtime helpers, toolchain helpers (`__msil_*`), the `setjmp`
+  family and, on the Windows triples, `__atomic_*`. Since M25 the driver passes the toolchain's
+  helper archive `clang_rt.builtins` after the default libraries, so its members resolve the
+  compiler-runtime helpers and, on the triples whose native `long double` is wider, the native `long
+  double` functions that have a `double` counterpart, before any native library (section 2, "The
+  helper archive (M25)").
 - **Checked after LTO.** Bitcode symbol tables carry neither the import attributes nor the
   library calls that the optimizer adds (`printf` -> `puts`), so `msil-ld` binds and reports
   on the merged module after LTO, before code generation, as lld/ELF and lld/wasm report
@@ -2822,20 +2824,19 @@ objects and LTO and print native compiler-rt's results:
   each exact tie up; there `qecvt`, `qfcvt` and `qgcvt` give those digits. These digits are silent
   with the user's OK (item 10 below), except the exact ties on MinGW, which that OK does not cover;
   nor does it cover the other faults of musl's and MinGW's own functions that ours pass on, wrong
-  digits and buffer overruns among them (Claude's reading and runs), which come back to the user
-  separately (Claude's procedure).
-  Archive members resolve before the native libraries, whatever the order of `-lm` and the
-  archive on the command line, so the native function is never bound. A forwarder whose
-  counterpart MSIL cannot call yet (`cexpl` and the other complex
-  functions that return a structure) links to that counterpart's own error. `fromfpl`,
-  `fromfpxl`, `ufromfpl` and `ufromfpxl` have no forwarder, because C23 changed the result type
-  of `fromfp` and its kin and glibc 2.43 exports both forms; they, the `_Float64x` and
-  `_Float128` functions, and every name of the list in a link without the archive, are the
-  permanent error `native function '<f>' (<module>) takes or returns a native 'long double',
-  which is not supported for MSIL; the helper archive clang_rt.builtins forwards the 'long
+  digits and buffer overruns among them (Claude's reading and runs). Those, the exact ties included,
+  are silent with the user's OK until FX-9 drops the five on musl and MinGW (item 13 below). Archive
+  members resolve before the native libraries, whatever the order of `-lm` and the archive on the
+  command line, so the native function is never bound. A forwarder whose counterpart MSIL cannot
+  call yet (`cexpl` and the other complex functions that return a structure) links to that
+  counterpart's own error. `fromfpl`, `fromfpxl`, `ufromfpl` and `ufromfpxl` have no forwarder,
+  because C23 changed the result type of `fromfp` and its kin and glibc 2.43 exports both forms;
+  they, the `_Float64x` and `_Float128` functions, and every name of the list in a link without the
+  archive, are the permanent error `native function '<f>' (<module>) takes or returns a native 'long
+  double', which is not supported for MSIL; the helper archive clang_rt.builtins forwards the 'long
   double' functions that have a 'double' counterpart` ("Native libraries and P/Invokes (M15)"
-  above). windows-msvc binds as before. `msil/test/M3/03-helpers/longdouble-coverage.test`
-  checks that every name of the list has a forwarder or stays this error.
+  above). windows-msvc binds as before. `msil/test/M3/03-helpers/longdouble-coverage.test` checks
+  that every name of the list has a forwarder or stays this error.
 - **Predefines** (plan section 10 item 9, R12). The Linux MSIL triples define `__ELF__`, as
   their native object format is ELF (compiler-rt's `int_lib.h` needs it for its aliases), and
   the Windows triples do not. Every MSIL triple caps `MaxAtomicInlineWidth` at 64 bits and keeps
@@ -5795,10 +5796,10 @@ GettingStarted.md section 3, ".NET references in C", has a complete program.
      its own buffer, this differs from native code; musl's and MinGW's C libraries lack `qfcvt`, but
      ours links there for programs that declare it. This OK does not cover the faults of musl's own
      `fcvt` that ours passes on, buffer overruns among them (Claude's reading of musl's code), which
-     come back to the user separately (Claude's procedure). FX-6 gives `qfcvt` its own buffer, as it
-     gives `qecvt`; until FX-6 it stays silent, at the latest until 2027-01-16, when the
-     orchestrator stops and asks the user (plan section 12's row 'Silent states with the user's OK:
-     the end moved to 2027-01-16', 2026-12-14).
+     item 13 OKs until FX-9 drops `qfcvt` there. FX-6 gives `qfcvt` its own buffer, as it gives
+     `qecvt`; until FX-6 it stays silent, at the latest until 2027-01-16, when the orchestrator
+     stops and asks the user (plan section 12's row 'Silent states with the user's OK: the end moved
+     to 2027-01-16', 2026-12-14).
   10. The digits of `qecvt`, `qfcvt`, `qgcvt`, `qecvt_r` and `qfcvt_r`, silent with the user's OK
       (the user's answer "(a) Fix in FX-6" to Claude's question on the `q*cvt` digits, 2026-12-22;
       plan section 12's row 'Silent states with the user's OK (the `q*cvt` digits)'). On glibc
@@ -5852,6 +5853,55 @@ GettingStarted.md section 3, ".NET references in C", has a complete program.
       helper binds `dlopen` and `dlsym` as the link's libraries define them, so they have no such
       duplicate. Pre-existing since M26, whose stub key added the module and the entry (M20 wrote
       the helper's `kernel32.dll`); found by FX-4's second review and its leftover audit.
+  13. The faults and differences of musl's and MinGW's own `ecvt`, `fcvt` and `gcvt` that our
+      `qecvt`, `qfcvt` and `qgcvt` pass on there, silent with the user's OK (the user's answer
+      "(a) Drop them first" to Claude's question on musl's faults and MinGW's differences in
+      `q*cvt`, 2026-12-23; plan section 12's row 'Silent states with the user's OK (musl's faults
+      and MinGW's differences in `q*cvt`, until FX-9)'). musl's and MinGW's C libraries have none
+      of the five, but the helper archive links ours there for programs that declare them, and
+      ours call those libraries' `double` functions ("The helper archive (M25)" above). On x86_64
+      and aarch64 musl (Claude's reading of musl's code, not run): `qecvt(x, 16)`, and `qfcvt`
+      calls that give 16 digits, write one byte past `ecvt`'s 16-byte static buffer; `qfcvt` with
+      a huge value and a negative or very large count, such as `qfcvt(1e100, -1)`, writes up to
+      212 bytes past `fcvt`'s stack buffer; with infinity or NaN both write on until a stray 'e';
+      a negative count gives 15 digits instead of rounding left of the point (`qfcvt(25, -1)`
+      gives 25.0000000000000, native glibc's 30); `qecvt` with a count of 0 or below gives 15
+      digits, glibc's none; where rounding adds a digit on the left, one too many stays
+      (`qfcvt(9.7, 0)` gives 9.7, not 10). On x86_64 MinGW (Claude's runs): exact ties round each
+      C runtime's own way (msvcrt.dll rounds the exact ties at the 17th digit down, but
+      `qecvt(25, 1)` up, to 3; the UCRT rounds each up); `qgcvt` writes `23.` and `e-018`, not
+      `23` and `e-18`, and changes bytes past its string's end, within room for the digits asked.
+      On both, `qecvt` and `qfcvt` overwrite each other's results (on MinGW by Microsoft's
+      documentation, not run). Inputs not tried (on MinGW infinity, NaN and huge counts) are not
+      part of this OK. FX-9, a step between FX-4 and EH-0, drops the five from those archives, so
+      that a call fails to link there, as in a native build; until FX-9's commit they stay
+      silent, at the latest until 2027-01-16, when the orchestrator stops and asks the user (plan
+      section 12's row 'Silent states with the user's OK: the end moved to 2027-01-16',
+      2026-12-14).
+  14. A program that defines its own `malloc`, `free`, `calloc` or `realloc`, or another of the
+      allocator functions that plan section 12's row 'A program's own allocator (FX-9)' lists,
+      on a Linux or Windows triple, silent with the user's OK (the user's answer "(a) In that
+      step" to Claude's question on the user's `malloc` pick of 2026-11-04, 2026-12-23; plan
+      section 12's row 'Silent states with the user's OK (a program's own allocator, until
+      FX-9)'): only its own code binds to its definitions, and native code, the C library's
+      included, keeps its own heap ("Native libraries and P/Invokes (M15)" above, its 'Resolution
+      order'). Memory that one heap gave and the other frees or grows corrupts a heap without a
+      diagnostic. Examples: a `strdup` result freed by the program's `free`, or a buffer from the
+      program's `malloc` that `getline` grows. `msil-ld` does not warn yet. The portable
+      triples' C library has no heap yet. FX-9, the step of item 13, adds Design.md 5.2's rule
+      and `msil-ld`'s warning; until FX-9's commit this stays silent, at the latest until
+      2027-01-16, when the orchestrator stops and asks the user (plan section 12's row 'Silent
+      states with the user's OK: the end moved to 2027-01-16', 2026-12-14). Also silent, with
+      the user's OK given by the approval of FX-9's text (2026-12-23; plan section 12's
+      row 'Silent states with the user's OK (what FX-9's warning cannot see)', its (d) and
+      (f)), and also at the latest until 2027-01-16: a program's own definition of an
+      allocator function outside the list of the row 'A program's own allocator (FX-9)',
+      such as the UCRT's `_malloc_base` or a native allocator library's own names, to which
+      native code is never bound either; and a native allocator library ahead of the C library in
+      link order (a `libjemalloc.so` before `libc.so.6`), which gets the program's calls while
+      other native code keeps the C library's heap, because .NET loads native libraries one by
+      one, not as a native program's dependencies (Claude's reading, not checked). FX-9's warning
+      does not see these either.
 
   MC-1's C-string conversions S1-S3 are silent with the user's OK until R-a2 (the workarounds
   below). A loud rule came with the six: the jumps past a reference's declaration are refused
@@ -5965,25 +6015,30 @@ Tests in the tree after R-a: `llvm/test/CodeGen/MSIL` 184 (175 llc tests, 8 MIR 
 
 ### The fix steps and the temporary warning after R-a (FX-1 to FX-4)
 
-Five short steps follow R-a outside Phase 3's numbering (plan section 12's rows 'Fix-step ids',
-2026-11-23, and FX-5's, 2026-11-25): the three fix steps FX-1 to FX-3, each of which ends one of
-the silent wrong-code states of item 6 of R-a's 'Silent states with the user's OK' above (FX-1
-the race on spilled `'<msil>Data'` fields of a library, "Libraries and assembly-to-assembly
-linking (M22)" above and Design.md 5.4; FX-2 the `memset` length, D15; FX-3 `%L` in formats
-built at run time), FX-4, a temporary warning about calls through native function pointers until
-M28 (the user's answer "C" to Claude's question NFP, 2026-11-23), and FX-5, a check in clang of
-`long double` arguments of formats built at run time. An id names a step, not its place in the
-run order, which each step's placement row gives: the fix steps and EH-0 come right after R-a
-and before the cleanup round's milestones (the user's answer "B" to Claude's question D6,
-2026-11-22), and FX-2 runs first among them and FX-1 second (Claude's scheduling: plan section
-12's placement rows for FX-2 and FX-1). FX-5 runs next, while FX-3 is parked and a native-width
-`long double` is tried, and then come the exception-model plan, FX-4 and EH-0, one at a time
-(the user's answer "(a) Park FX-3, go on" to Claude's question on FX-3, 2026-11-25; plan section
-12's row 'Run order after FX-1, and FX-3 parked'; FX-4 before FX-3 is Claude's run order). FX-2,
-FX-1, FX-5 and FX-4 follow the Phase 3 protocol outside Phase 3's numbering and exit gate, as
-MC-1 and R-a do: their tests run in every post-commit run and in M35's gate legs (FX-4's until
-M28 removes it with the warning), and add no exit criterion, matrix row or exit-corpus program.
-Each step adds its subsection here when it commits, in the order of the commits.
+Six short steps follow R-a outside Phase 3's numbering (plan section 12's rows 'Fix-step ids',
+2026-11-23, FX-5's, 2026-11-25, and 'Run order after FX-4 amended (FX-9 before EH-0)', 2026-12-23):
+the three fix steps FX-1 to FX-3, each of which ends one of the silent wrong-code states of item 6
+of R-a's 'Silent states with the user's OK' above (FX-1 the race on spilled `'<msil>Data'` fields of
+a library, "Libraries and assembly-to-assembly linking (M22)" above and Design.md 5.4; FX-2 the
+`memset` length, D15; FX-3 `%L` in formats built at run time), FX-4, a temporary warning about calls
+through native function pointers until M28 (the user's answer "C" to Claude's question NFP,
+2026-11-23), and FX-5, a check in clang of `long double` arguments of formats built at run time, and
+FX-9, which drops the `q*cvt` forwarders on musl and MinGW and adds a warning for a program's own
+allocator (the user's answers "(a) Drop them first" and "(a) In that step", 2026-12-23). An id names
+a step, not its place in the run order, which each step's placement row gives: the fix steps and
+EH-0 come right after R-a and before the cleanup round's milestones (the user's answer "B" to
+Claude's question D6, 2026-11-22), and FX-2 runs first among them and FX-1 second (Claude's
+scheduling: plan section 12's placement rows for FX-2 and FX-1). FX-5 runs next, while FX-3 is
+parked and a native-width `long double` is tried, and then come the exception-model plan, FX-4 and
+EH-0, one at a time (the user's answer "(a) Park FX-3, go on" to Claude's question on FX-3,
+2026-11-25; plan section 12's row 'Run order after FX-1, and FX-3 parked'; FX-4 before FX-3 is
+Claude's run order). FX-9 comes between FX-4 and EH-0, and EH-0 starts once FX-9 has committed and
+its post-commit run has ended (plan section 12's row 'Run order after FX-4 amended (FX-9 before
+EH-0)', on the user's answer "(a) Drop them first", which amends the order of "(a) Today's order",
+2026-12-14). FX-2, FX-1, FX-5 and FX-4 follow the Phase 3 protocol outside Phase 3's numbering and
+exit gate, as MC-1 and R-a do: their tests run in every post-commit run and in M35's gate legs
+(FX-4's until M28 removes it with the warning), and add no exit criterion, matrix row or exit-corpus
+program. Each step adds its subsection here when it commits, in the order of the commits.
 
 #### FX-2: `memset` with a run-time length, a guarded loop in 2 GiB blocks
 
